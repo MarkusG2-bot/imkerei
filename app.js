@@ -1,5 +1,5 @@
 // ---------- Daten ----------
-const VERSION = '1.5.0'; // wird beim Update gesetzt, muss zu CACHE in sw.js passen
+const VERSION = '1.6.0'; // wird beim Update gesetzt, muss zu CACHE in sw.js passen
 const KEY = 'imkerei-db-v1';
 const leer = () => ({ standorte: [], voelker: [], durchsichten: [], behandlungen: [], ernten: [], lager: [], bewegungen: [], aufgaben: [], wanderungen: [], varroa: [], vorschlaege: {}, einstellungen: {}, visBestaetigt: {}, buchungen: [], investitionen: [], beobachtungen: [], rechnungen: [], verkaeufe: [], abfuellungen: [], arbeitszeiten: [], sperrzonen: [], fuetterungen: [], fuetterRunden: [], waldbeobachtungen: [] });
 let db = laden();
@@ -341,7 +341,7 @@ function zeigeStandorte() {
     `<div class="zeile" style="margin-bottom:8px"><input id="ortsuche" placeholder="Ort suchen …" style="max-width:240px"><button onclick="ortSuchen()">Suchen</button><button onclick="gps()">📍 Mein Standort</button><button id="sperr-knopf" onclick="sperrEintragen()">⚠ Sperrzone</button>
      <label class="klein-t" style="display:flex;gap:6px;align-items:center">Flugradius <input type="number" min="0.5" max="3" step="0.5" value="${flugradius()}" onchange="radiusSetzen(this.value)" style="width:72px"> km</label>
      <span class="leise klein-t" id="kartenhinweis">${kartenHinweisText()}</span></div>
-    <div id="karte"></div><div id="feld-info" class="feld-info" hidden></div><div id="tracht-info"></div><div id="tracht-karte"></div>` +
+    <div id="karte"></div><div id="feld-info" class="feld-info" hidden></div><div id="feld-legende" class="feld-legende" hidden></div><div id="tracht-info"></div><div id="tracht-karte"></div>` +
     (aktiveZonen().length ? `<ul class="hinweise" style="margin-bottom:12px">${sperrHinweise().map(([f, t]) => `<li class="${f}">${t}</li>`).join('') || `<li>${aktiveZonen().length} aktive Sperrzone(n) eingetragen – keiner deiner Standplätze liegt darin.</li>`}</ul>` : '') +
     tabelle(['Name', 'Art', 'Völker', 'Koordinaten', 'Reg.-Nr.', 'Tracht', ''], db.standorte.map(s => [
       `<b>${esc(s.name)}</b>${s.notiz ? `<div class="leise klein-t">${esc(s.notiz)}</div>` : ''}`, esc(s.typ),

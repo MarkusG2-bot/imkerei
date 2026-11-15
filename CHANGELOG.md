@@ -2,6 +2,37 @@
 
 Neueste Version oben. Die Version steht in der App oben neben „Imkerei“.
 
+## Version 1.6.0 · 15.11.2026 · Karte mit allen Feldern und Farben, Waage hinzufügen
+Geänderte Dateien: ertrag.js, anpassen.js, stockwaage.js, app.js, style.css, sw.js. Stand vor der Änderung: Ordner sicherung-1.5.0 (in Imkerei-sicherungen).
+
+**Karte: alle Felder, Farben je Gruppe**
+
+| Wunsch | Umsetzung |
+|--------|-----------|
+| Auf der Karte alle Felder sehen, nicht nur die Trachtfelder | Standplätze → 🍯 Potenzial zeigt jetzt alle Feldstücke der AMA im Flugradius – auch Getreide, Mais, Kartoffeln und Rüben, Gemüse, Wein und sonstige Flächen. Felder ohne Tracht sind blasser, die Trachtfelder fallen weiter auf. |
+| Jede Gruppe in ihrer Farbe (Weide anders als Klee) | Jede Feldgruppe hat eine eigene Farbe: Raps gelb, Sonnenblume orange, Phacelia violett, Klee rosa, Wiesen grün, Getreide beige und so weiter. Unter der Karte steht die Legende mit Farbe, Name und Hektar je Gruppe. |
+| Gruppen aus- und einblenden | Eine Gruppe in der Legende antippen blendet sie auf der Karte aus (durchgestrichen), nochmal antippen blendet sie wieder ein. |
+| Zurück auf nur Trachtfelder | Über der Legende der Umschalter „Alle Felder“ / „Nur Trachtfelder“. Die Wahl bleibt gespeichert. |
+| Farben selbst wählen | ⚙ Anpassen → Karte „Kartenfarben“: je Gruppe ein Farbfeld. Eine geänderte Farbe ist mit „eigene Farbe“ markiert; „Standardfarben“ setzt alles zurück. |
+| Feld antippen | Die Zeile unter der Karte nennt jetzt auch die Gruppe, z. B. „Wintertriticale · 0,37 ha · Getreide (ohne Tracht)“ oder „Sonnenblumen · 1,6 ha · Sonnenblume · Boden: gering“. |
+
+Hinweis: Am Honigpotenzial ändert sich nichts – gerechnet wird weiter nur mit den Trachtflächen.
+
+**Stockwaage: fertige Waage hinzufügen**
+
+| Wunsch | Umsetzung |
+|--------|-----------|
+| Eine fertig eingerichtete Waage ohne Einrichten übernehmen | Stockwaage → „📷 Waage hinzufügen“: den QR-Code auf dem Etikett der Waage mit der Kamera scannen. Geht die Kamera nicht, „⌨ Code eintippen“: Nummer (z. B. W-0001) und Nachweis (16 Zeichen) vom Etikett. Danach steht „Waage W-0001 ist jetzt dein Stand“ mit den Knöpfen „Zum Stand“ und „Noch eine Waage hinzufügen“. |
+| Klare Antwort, wenn es nicht geht | Die App sagt in einem Satz, warum: die Waage gehört dir schon, sie gehört einem anderen Konto, sie ist ein Knoten oder ein Slave (wird am Stand angelernt), sie ist noch nicht fertig eingerichtet, der Code stimmt nicht, oder zu viele Versuche (10 Minuten warten). |
+| Kamera-Etikett gescannt | Bei einem Kamera-Etikett (C-0001) steht: „Das ist eine Kamera. Sie gehört zu der Waage, an der sie hängt. Hier ist nichts zu tun.“ |
+| Gleich das Volk zuordnen | Nach dem Hinzufügen und beim ersten Öffnen eines Stands fragt die App einmal: „Welches Volk steht auf dieser Waage?“ (Waage Nr. 1). „Später“ merkt sich, dass gefragt wurde. |
+| Notiz vom Betreiber sehen | Hat der Betreiber beim Einrichten eine Notiz zum Stand geschrieben, steht sie mit 📝 in der Liste der Stände und oben am Stand. |
+| Stand ohne Master erkennen | Fehlt einem Stand der Master, steht dort rot: „Kein Master – Ersatz beim Betreiber einrichten lassen oder eine Waage dieses Stands als Master koppeln.“ |
+
+Hinweise: „Waage hinzufügen“ braucht einen Stockwaage-Server ab dem Stand vom 11.11.2026 (Reiter „🆕 Neue Waage“). Der Nachweis vom Etikett wird nicht am Handy gespeichert. Die Kamera-Erkennung (jsQR) wird erst beim Antippen von „📷 Kamera“ aus dem Internet geladen.
+
+Geprüft: alle 267 Tests am PC; Karte im Vorschau-Browser mit einem Teststand (9.11.: 1.896 Felder, 18 Gruppen, Legende, Umschalter, Farben, Handybreite 375 px); am 15.11. im Vorschau-Browser: Version oben, ⚙ Anpassen mit 30 Farbfeldern, Standplätze, „Waage hinzufügen“ mit Eintippen gegen einen nachgemachten Server (Waage geholt, Kamera-Etikett, falsche Eingabe), keine Konsolenfehler. Nicht geprüft: echtes Handy, Scannen eines echten Etiketts mit der Handy-Kamera, echte Waage am echten Server.
+
 ## Version 1.5.0 · 09.11.2026 · Stufen, Waldtracht, Karte, Flugradius 3 km
 Geänderte Dateien: stufe.js (neu), waldtracht.js (neu), stockwaage.js, satellit.js, ertrag.js, app.js, anpassen.js, zusatz.js, suche.js, sperrzonen.js, fuetter.js, index.html, sw.js, style.css. Stand vor der Änderung: Ordner sicherung-1.4.0 (in Imkerei-sicherungen).
 

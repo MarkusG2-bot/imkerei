@@ -38,6 +38,35 @@ function nektarGruppe(name, code) {
   const k = SNAR_CODES[code];
   return k ? NEKTAR.find(g => g[0] === k) : NEKTAR.find(g => g[2](String(name).toUpperCase()));
 }
+// Gruppen ohne Tracht (nur für die Karte): Muster auf Großbuchstaben, erster Treffer
+const OHNE_TRACHT = [
+  ['getreide', 'Getreide', n => /WEIZEN|GERSTE|ROGGEN|HAFER|TRITICALE|DINKEL|EMMER|EINKORN|HIRSE|GETREIDE/.test(n)],
+  ['mais', 'Mais', n => /MAIS/.test(n)],
+  ['hackfrucht', 'Kartoffeln und Rüben', n => /KARTOFFEL|ERDÄPFEL|RÜBE/.test(n)],
+  ['gemuese', 'Gemüse und Erdbeeren', n => /GEMÜSE|SALAT|KRAUT|ZWIEBEL|KAROTTE|SPARGEL|ERDBEER/.test(n)],
+  ['wein', 'Wein', n => /WEIN|REBEN|REBFL/.test(n)],
+];
+const OT_SONST = ['sonstige', 'Sonstige Flächen'];
+// Gruppe eines Feldes; tracht = Richtwert bis > 0
+function feldGruppe(name, code) {
+  const g = nektarGruppe(name, code);
+  if (g) return { key: g[0], name: g[1], tracht: nektarWert(g)[1] > 0 };
+  const u = String(name).toUpperCase(), t = OHNE_TRACHT.find(x => x[2](u));
+  return { key: (t || OT_SONST)[0], name: (t || OT_SONST)[1], tracht: false };
+}
+// Standardfarben je Gruppe (Gelb = Raps); eigene Farben unter db.einstellungen.feldFarben gehen vor
+const FARBEN_STANDARD = {
+  robinie:'#efe9b0', raps:'#e0a100', sonnenblume:'#f59000', kuerbis:'#d98a3d', phacelia:'#8a5cc8',
+  buchweizen:'#d98aa8', senf:'#e6d24a', kleegras:'#f0a8cc', klee:'#e24e98', luzerne:'#7a5ad0',
+  esparsette:'#c85a98', feldfutter:'#9aa87a', ackerbohne:'#c3b35e', soja:'#aeb84a', lein:'#7f9bd6',
+  heil:'#b588c8', kastanie:'#c89a5a', obst:'#f08a8a', beeren:'#c04e74', hecke:'#2e7d32',
+  brache:'#b4d44a', wiese_ext:'#3f9a3f', wiese_2:'#6bb26b', wiese_int:'#a2d6a2',
+  getreide:'#e8dcc0', mais:'#d8c090', hackfrucht:'#c6afa0', gemuese:'#bfccb0', wein:'#9a4a5a', sonstige:'#c9c9c9',
+};
+const istHex = v => /^#[0-9a-fA-F]{6}$/.test(v);
+const feldFarbe = key => { const e = db.einstellungen.feldFarben?.[key]; return istHex(e) ? e : (FARBEN_STANDARD[key] || FARBEN_STANDARD.sonstige); };
+// Leaflet-Stil: Trachtflächen kräftiger gefüllt, Rand dünn
+const feldStil = n => ({ weight:1, color:'#444', opacity:0.6, fillColor: feldFarbe(n.key), fillOpacity: n.tracht ? 0.55 : 0.35 });
 
 // ---------- Felder aus INVEKOS ----------
 // Die Liste der Datensätze (/collections) darf der Browser nicht lesen, die Felder selbst schon.
@@ -76,12 +105,13 @@ async function invekosItems(id, bbox, beiSeite, { zeit } = {}) {
     url = j.links?.find(l => l.rel === 'next')?.href;
   }
 }
-// Alle Schläge, deren Mitte im Flugradius liegt; liefert Fläche je Kulturart, den AMA-Code je Kulturart und die Nektarflächen für die Karte
+// Alle Schläge, deren Mitte im Flugradius liegt; liefert Fläche je Kulturart, den AMA-Code je Kulturart,
+// alle Flächen für die Karte (flaechen) und davon die Trachtflächen (nektarFlaechen, dieselben Objekte)
 async function felderHolen(s, jahr, r, info) {
   const id = await invekosId(jahr); if (!id) throw new Error('Für ' + jahr + ' gibt es noch keine Felddaten');
   const dLat = r / 111.32, kx = Math.cos(s.lat * Math.PI / 180), dLon = dLat / kx;
   const bbox = [s.lon - dLon, s.lat - dLat, s.lon + dLon, s.lat + dLat].map(x => x.toFixed(5)).join(',');
-  const kulturen = {}, codes = {}, nektarFlaechen = [];
+  const kulturen = {}, codes = {}, nektarFlaechen = [], flaechen = [];
   let geladen = 0;
   await invekosItems(id, bbox, (features, seite, gesamt) => {
     geladen += features.length;
@@ -93,10 +123,11 @@ async function felderHolen(s, jahr, r, info) {
       const name = f.properties.snar_bezeichnung || 'unbekannt', ha = f.properties.sl_flaeche_brutto_ha || 0, code = f.properties.snar_code ?? null;
       kulturen[name] = (kulturen[name] || 0) + ha;
       if (code != null) codes[name] = code;
-      const gr = nektarGruppe(name, code); if (gr && nektarWert(gr)[1] > 0) nektarFlaechen.push({ g, gruppe: gr[1], key: gr[0], name, ha, code });
+      const gr = feldGruppe(name, code), n = { g, key: gr.key, gruppe: gr.name, name, ha, code, tracht: gr.tracht };
+      flaechen.push(n); if (n.tracht) nektarFlaechen.push(n);
     }
   });
-  return { kulturen, codes, nektarFlaechen };
+  return { kulturen, codes, nektarFlaechen, flaechen };
 }
 // Landschaftselemente (Hecken, Feldgehölze) aus den INVEKOS-Referenzen; der Dienst filtert ref_art nicht, die Fläche steht dort als 0
 const LSE_NAME = 'LANDSCHAFTSELEMENT HECKE / FELDGEHÖLZ';
@@ -115,7 +146,7 @@ async function lseHolen(s, jahr, r, nektarFlaechen) {
         const m = mitte(g);
         if (((m[1] - s.lat) * 111.32) ** 2 + ((m[0] - s.lon) * 111.32 * kx) ** 2 > r * r) continue;
         if (hecken.some(polygone => polygone.some(ringe => punktInRingen(m, ringe)))) continue;
-        liste.push({ g, gruppe: gr[1], key: gr[0], name: LSE_NAME, ha: flaecheHa(g), code: null });
+        liste.push({ g, gruppe: gr[1], key: gr[0], name: LSE_NAME, ha: flaecheHa(g), code: null, tracht: true });
       }
     }, { zeit: 20000 });
     return liste;
@@ -194,7 +225,7 @@ function waldText(w) {
 }
 
 // ---------- Felder auf der Karte ----------
-const FELD_STIL = { weight: 1, color: '#8a6d00', opacity: 0.9, fillColor: '#e0a100', fillOpacity: 0.55 };
+// Zeichenstil je Feld kommt aus feldStil(n) (Farbe je Gruppe); hervorgehoben wird das angetippte Feld
 const FELD_GEWAEHLT = { weight: 3, color: '#3d2a00', opacity: 1 };
 // „WINTERRAPS“ → „Winterraps“
 const kulturName = name => name ? name.charAt(0) + name.slice(1).toLowerCase() : 'Unbekannt';
@@ -205,10 +236,19 @@ function kulturKurz(name) {
   return w.length > 16 ? w.slice(0, 15) + '…' : w;
 }
 // Text der Zeile unter der Karte (reiner Text, nicht HTML)
-function feldInfoText(n) { return `${kulturName(n.name)} · ${zahl(n.ha, 2)} ha${n.boden ? ` · Boden: ${n.boden}` : ''}`; }
+// z. B. „Winterraps · 4,1 ha · Raps / Rübsen · Boden: mittel“ oder „Winterweizen · 2,3 ha · Getreide (ohne Tracht)“
+function feldInfoText(n) {
+  let t = `${kulturName(n.name)} · ${zahl(n.ha, 2)} ha`;
+  if (n.gruppe) t += ` · ${n.gruppe}${n.tracht ? '' : ' (ohne Tracht)'}`;
+  if (n.boden) t += ` · Boden: ${n.boden}`;   // Boden gibt es nur bei Trachtflächen
+  return t;
+}
 // Kulturname im Feld erst ab Zoomstufe 15 und nur für Felder ab 0,5 ha – sonst zu voll
 const feldNameZeigen = (zoom, ha) => zoom >= 15 && ha >= 0.5;
+// feldGewaehlt: { lage, n } des angetippten Felds oder null
 let potNamen = null, feldGewaehlt = null;
+// Einstellung „Nur Trachtfelder“ – fehlt sie (alte Daten), werden alle Felder gezeigt
+const nurTrachtAktiv = () => db.einstellungen.felderAlle === false;
 // Welche Namen gerade gezeigt werden: Zoom und Größe passen, Feldmitte im sichtbaren Ausschnitt (liste: [tooltip, ha, [lat, lon]])
 const feldNamenImAusschnitt = (liste, bounds, zoom) => liste.filter(([, ha, p]) => feldNameZeigen(zoom, ha) && bounds.contains(p));
 function feldNamen() {
@@ -216,25 +256,73 @@ function feldNamen() {
   const zeigen = new Set(feldNamenImAusschnitt(potNamen.liste, karte.getBounds(), karte.getZoom()).map(e => e[0]));
   for (const [t] of potNamen.liste) { const an = zeigen.has(t); if (an && !potNamen.hasLayer(t)) potNamen.addLayer(t); else if (!an && potNamen.hasLayer(t)) potNamen.removeLayer(t); }
 }
-// Zeichnet die Nektarflächen neu (dünner Rand, Antippen → Zeile unter der Karte, Namen ab Zoom 15) und zoomt auf den Flugkreis
-function feldEbene(s, flaechen, r) {
+// Zeichnet die Felder neu (Farbe je Gruppe, dünner Rand, Antippen → Zeile unter der Karte, Namen ab Zoom 15) und zoomt auf den Flugkreis.
+// Bei „Nur Trachtfelder“ fallen die Flächen ohne Tracht weg, ausgeblendete Gruppen (feldAus) ebenso.
+// zoomen = false: Ausschnitt bleibt (beim Umschalten in der Legende)
+function feldEbene(s, flaechen, r, zoomen = true) {
   potEbene?.remove(); potNamen?.remove(); feldGewaehlt = null;
-  const namen = [];
-  potEbene = L.layerGroup(flaechen.map(n => {
-    const lage = L.geoJSON(n.g, { style: FELD_STIL }).bindTooltip(() => esc(feldInfoText(n)), { sticky: true });
+  const namen = [], nurT = nurTrachtAktiv();
+  const zeigen = flaechen.filter(n => (!nurT || n.tracht) && !feldAus.has(n.key));
+  potEbene = L.layerGroup(zeigen.map(n => {
+    const lage = L.geoJSON(n.g, { style: feldStil(n) }).bindTooltip(() => esc(feldInfoText(n)), { sticky: true });
     lage.on('click', () => feldWaehlen(lage, n));
     if (feldNameZeigen(99, n.ha)) { const [lon, lat] = mitte(n.g); namen.push([L.tooltip({ permanent: true, direction: 'center', className: 'feld-name', interactive: false }).setLatLng([lat, lon]).setContent(esc(kulturKurz(n.name))), n.ha, [lat, lon]]); }
     return lage;
   })).addTo(karte);
   potNamen = L.layerGroup().addTo(karte); potNamen.liste = namen;
   karte.off('zoomend moveend', feldNamen).on('zoomend moveend', feldNamen);
-  karte.fitBounds(L.latLng(s.lat, s.lon).toBounds(r * 2000), { maxZoom: 15 });
+  if (zoomen) karte.fitBounds(L.latLng(s.lat, s.lon).toBounds(r * 2000), { maxZoom: 15 });
   feldNamen();
-  const fi = $('#feld-info'); if (fi) { fi.hidden = false; fi.textContent = 'Gelbes Feld antippen: Kultur, Fläche und Boden erscheinen hier.'; }
+  const fi = $('#feld-info'); if (fi) { fi.hidden = false; fi.textContent = 'Feld antippen: Kultur, Fläche und Gruppe erscheinen hier.'; }
+  feldLegende(flaechen);   // Legende immer aus der vollen Liste: ausgeblendete Gruppen bleiben als blasser Chip sichtbar
+}
+// ---------- Legende unter der Karte ----------
+// Gruppen, die nur für diese Sitzung ausgeblendet sind (nicht gespeichert; beim nächsten Laden wieder alle an)
+const feldAus = new Set();
+// Je vorkommender Gruppe die Hektar zusammenzählen: zuerst Trachtgruppen, dann ohne Tracht, jeweils nach ha absteigend
+function legende(flaechen, nurTracht) {
+  const je = new Map();
+  for (const n of flaechen) {
+    if (nurTracht && !n.tracht) continue;
+    const z = je.get(n.key) ?? { key: n.key, name: n.gruppe ?? n.key, ha: 0, farbe: feldFarbe(n.key), tracht: !!n.tracht };
+    z.ha += n.ha || 0; je.set(n.key, z);
+  }
+  return [...je.values()].sort((a, b) => (b.tracht - a.tracht) || (b.ha - a.ha));
+}
+// Schlüssel für das onclick: nur Buchstaben, Ziffern, _ und - (die Schlüssel kommen aus festen Listen)
+const legKey = k => String(k ?? '').replace(/[^\w-]/g, '');
+// Zeichnet #feld-legende: zwei Knöpfe „Alle Felder“/„Nur Trachtfelder“, darunter je Gruppe ein Chip zum Aus- und Einblenden
+function feldLegende(flaechen) {
+  const el = $('#feld-legende'); if (!el) return;
+  const nurT = nurTrachtAktiv();
+  const knopf = (an, text) => { const aktiv = nurT !== an;
+    return `<button class="klein${aktiv ? ' aktiv' : ''}" aria-pressed="${aktiv}" onclick="felderAlleSetzen(${an})">${text}</button>`; };
+  const chips = legende(flaechen, nurT).map(z => { const aus = feldAus.has(z.key);
+    return `<button class="chip${aus ? ' aus' : ''}" aria-pressed="${!aus}" onclick="gruppeUmschalten('${legKey(z.key)}')"><span class="farbe" style="background:${esc(z.farbe)}"></span>${esc(z.name)} <span class="leise">${zahl(z.ha, 1)} ha</span></button>`; });
+  el.innerHTML = `<div class="umschalter">${knopf(true, 'Alle Felder')}${knopf(false, 'Nur Trachtfelder')}</div>`
+    + (chips.length ? `<div class="chips">${chips.join('')}</div>`
+      : `<p class="leise klein-t">${nurT && flaechen.length ? 'Keine Trachtfelder im Flugradius – „Alle Felder“ zeigt die übrigen.' : 'Keine Felder im Flugradius.'}</p>`);
+  el.hidden = false;
+}
+// Felder ohne Netz neu zeichnen – aus dem zuletzt geladenen Stand (potLetzt), Ausschnitt bleibt
+function felderNeuZeichnen() {
+  if (!potLetzt?.felder?.flaechen || !karte || !window.L) return;
+  const s = standort(potLetzt.sid); if (!s) return;
+  feldEbene(s, potLetzt.felder.flaechen, potLetzt.r, false);
+}
+// Umschalter „Alle Felder“ (an = true) / „Nur Trachtfelder“ (an = false): wird gespeichert
+function felderAlleSetzen(an) {
+  db.einstellungen.felderAlle = !!an; speichern();
+  felderNeuZeichnen();
+}
+// Chip antippen: Gruppe aus- bzw. wieder einblenden (nur diese Sitzung)
+function gruppeUmschalten(key) {
+  if (feldAus.has(key)) feldAus.delete(key); else feldAus.add(key);
+  felderNeuZeichnen();
 }
 function feldWaehlen(lage, n) {
-  feldGewaehlt?.setStyle(FELD_STIL);
-  feldGewaehlt = lage; lage.setStyle(FELD_GEWAEHLT); lage.bringToFront();
+  feldGewaehlt?.lage.setStyle(feldStil(feldGewaehlt.n));   // vorheriges Feld wieder in seiner Gruppenfarbe
+  feldGewaehlt = { lage, n }; lage.setStyle(FELD_GEWAEHLT); lage.bringToFront();
   const fi = $('#feld-info'); if (fi) { fi.hidden = false; fi.textContent = feldInfoText(n); }
 }
 
@@ -267,11 +355,12 @@ async function potenzial(sid, jahr) {
   meldung('Lade Landschaftselemente …');
   const lse = await lseHolen(s, jahr, r, felder.nektarFlaechen);
   if (lauf !== potLauf) return;
-  if (lse.length) { felder.kulturen[LSE_NAME] = lse.reduce((a, n) => a + n.ha, 0); felder.nektarFlaechen.push(...lse); }
+  if (lse.length) { felder.kulturen[LSE_NAME] = lse.reduce((a, n) => a + n.ha, 0); felder.nektarFlaechen.push(...lse); felder.flaechen.push(...lse); }   // Hecken in beide Listen (dieselben Objekte)
   // Satellit: zuerst der letzte Stand aus dem Zwischenspeicher (gleich welchen Alters), dann frisch vom Server
   const satDa = typeof satAktiv === 'function' && satAktiv();
   // Waldtracht (waldtracht.js) genauso: letzter Stand sofort, dann frisch (1 h Zwischenspeicher)
   const mitWt = satDa && typeof wtHolen === 'function';
+  feldAus.clear();   // neu geladen: alle Gruppen wieder sichtbar
   potLetzt = { sid, jahr, r, felder, wetter, jahre, sat: satDa ? satLetzt(sid, jahr) : null, wt: mitWt ? wtLetzt(sid, jahr) : null };
   potZeigen(true);
   // Stand der Freigabe unbekannt: erst fragen; ist sie aus, gleich neu zeichnen (Hinweis statt Kachel)
@@ -290,7 +379,7 @@ function umkreisSetzen(v) {
   if (n > 0) s.voelkerUmkreis = Math.round(n); else delete s.voelkerUmkreis;
   speichern(); potZeigen(false);
 }
-// Rechnet mit den zuletzt geladenen Feldern; neueKarte = Trachtflächen neu einzeichnen
+// Rechnet mit den zuletzt geladenen Feldern; neueKarte = alle Felder neu einzeichnen
 let potLetzt = null;
 // Reiner Rechenkern (kein Speichern, kein DOM) – auch für Punkte ohne Standplatz (ohne s.id: keine eigenen Völker).
 // sat (Satellit-Auswertung): Wiesen- und Futter-Gruppen mit Faktor in sat.wiesenfaktor (ab 2 Jahren) → fb × wf; rest = Kulturen ohne nennenswerten Nektar
@@ -348,8 +437,8 @@ function potZeigen(neueKarte) {
   // Abgleich mit den eigenen Ernten an diesem Standplatz
   const vergleich = Object.entries(s.potenzial).map(([j, p]) => ({ j, p, kg: ernteAm(s, j) })).filter(x => x.kg > 0).sort((a, b) => b.j.localeCompare(a.j));
   const anteile = vergleich.map(x => x.kg / ((x.p.min + x.p.max) / 2)), erfahrung = anteile.length ? anteile.reduce((a, b) => a + b, 0) / anteile.length : null;
-  // Nektarflächen auf der Karte: dünner Rand, Antippen zeigt die Feld-Info unter der Karte, ab Zoom 15 Kulturname im Feld
-  if (neueKarte && karte && window.L) feldEbene(s, felder.nektarFlaechen, r);
+  // Alle Felder auf der Karte (Farbe je Gruppe, dünner Rand): Antippen zeigt die Feld-Info unter der Karte, ab Zoom 15 Kulturname im Feld
+  if (neueKarte && karte && window.L) feldEbene(s, felder.flaechen, r);
   const restHa = Object.values(rest).reduce((a, b) => a + b, 0), restTop = Object.entries(rest).sort((a, b) => b[1] - a[1]).slice(0, 6);
   info.innerHTML = `<div class="karte" id="pot-karte" style="margin-bottom:12px"><div class="kopf" style="margin-bottom:6px"><h4 style="margin:0">Trachtpotenzial ${esc(s.name)} · ${zahl(r)} km</h4>
       <select style="width:auto" onchange="potenzial('${sid}',this.value)">${jahre.map(j => `<option ${j === jahr ? 'selected' : ''}>${j}</option>`).join('')}</select></div>
@@ -370,7 +459,7 @@ function potZeigen(neueKarte) {
     ${typeof wtKachel === 'function' ? wtKachel(s, jahr, wald, wt) : ''}
     ${felder.nektarFlaechen.length ? `<p class="leise klein-t">${boden === undefined ? 'Bodenkarte wird geladen …' : bodenText(boden)}</p>` : ''}
     ${wald ? `<p class="leise klein-t">${waldText(wald)}</p>` : ''}
-    <p class="klein-t">Ohne nennenswerten Nektar: ${zahl(restHa, 0)} ha${restTop.length ? ` (${restTop.map(([n, ha]) => `${n.toLowerCase()} ${zahl(ha, 0)} ha`).join(', ')} …)` : ''}. Auf der Karte sind die Trachtflächen gelb markiert.</p>
+    <p class="klein-t">Ohne nennenswerten Nektar: ${zahl(restHa, 0)} ha${restTop.length ? ` (${restTop.map(([n, ha]) => `${n.toLowerCase()} ${zahl(ha, 0)} ha`).join(', ')} …)` : ''}. Auf der Karte sind alle Felder eingezeichnet, Farben siehe Legende.</p>
     ${swTracht(s, jahr)}${vergleich.length ? '<h4>Abgleich mit deinen Ernten an diesem Standplatz</h4>' + tabelle(['Jahr', 'Potenzial', 'Deine Ernte', 'Anteil'], vergleich.map((x, i) => [x.j, `${zahl(x.p.min, 0)}–${zahl(x.p.max, 0)} kg`, zahl(x.kg, 1) + ' kg', zahl(anteile[i] * 100, 0) + ' %']))
       : '<p class="leise klein-t">Sobald Honigernten mit diesem Standplatz eingetragen sind, vergleicht die App sie mit dem Potenzial des jeweiligen Jahres (Jahr oben wählen und berechnen) und schätzt daraus deinen Ertrag.</p>'}
     <p class="leise klein-t">So ist gerechnet: Fläche je Kultur × Honig-Richtwert je Hektar × Nektarfaktor aus der Trockenheit (Dürreindex SPEI, sonst Niederschlag), je Fläche angepasst an den Wasserspeicher des Bodens. Die Richtwerte sind Faustzahlen aus der Literatur und schwanken stark nach Sorte, Boden und Jahr – unter ⚙ Anpassen kannst du sie ändern. Das Potenzial ist die Menge, die die Flächen bestenfalls liefern; was die Völker selbst brauchen und was fremde Völker holen, ist nicht abgezogen. Wald (Honigtau), Gärten und Straßenbäume sind nicht enthalten${wald ? ' – der Waldanteil steht oben nur zur Einordnung, dazu die Trachtkarte' : ''}. INVEKOS Schläge ${jahr} (CC BY 4.0). ${QUELLEN}.${sat ? ' ' + satQuelle(sat) + '.' : ''}</p></div>`;

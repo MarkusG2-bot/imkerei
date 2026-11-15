@@ -58,6 +58,15 @@ ul.hinweise li.gruen { border-color: var(--gruen); }
 /* Karten bilden eine eigene Ebene: Zoom-Knöpfe (Leaflet z-index 1000) rollen unter die Kopfzeile, Popups bleiben in der Karte oben */
 .leaflet-container { isolation: isolate; }
 .feld-info { margin: -6px 0 12px; padding: 8px 12px; background: var(--karte); border: 1px solid var(--rand); border-left: 4px solid var(--honig); border-radius: 0 8px 8px 0; font-size: 15px; }
+/* Legende unter der Karte: Umschalter und je Gruppe ein Chip (antippen = aus-/einblenden); bricht am Handy um */
+.feld-legende { display: flex; flex-direction: column; gap: 8px; margin: 0 0 12px; }
+.feld-legende[hidden] { display: none; }
+.feld-legende .umschalter, .feld-legende .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.feld-legende .umschalter button { min-height: 44px; }
+.feld-legende .umschalter button.aktiv { background: var(--honig); border-color: var(--honig-dunkel); font-weight: 600; }
+.feld-legende .chip { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; max-width: 100%; padding: 4px 10px; border-radius: 99px; font-size: 14px; text-align: left; }
+.feld-legende .chip .farbe { flex: none; width: 16px; height: 16px; border-radius: 4px; border: 1px solid #444; }
+.feld-legende .chip.aus { opacity: 0.45; text-decoration: line-through; }
 .leaflet-tooltip.feld-name { background: #fffd; border: 0; box-shadow: none; padding: 0 4px; font-size: 11px; font-weight: 600; color: #4a3a00; white-space: nowrap; }
 .leaflet-tooltip.feld-name::before { display: none; }
 #punkt-knopf.aktiv { background: var(--honig); border-color: var(--honig-dunkel); font-weight: 600; }

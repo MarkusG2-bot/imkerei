@@ -67,6 +67,7 @@ function zeigeStockwaage() {
   const k = swKonto();
   if (!k.token) return swKontoSeite();                               // ohne Anmeldung: Konto & Stufe (anmelden oder registrieren)
   if (swAnsicht === 'einrichten') return swEinrichtenSeite();
+  if (swAnsicht === 'holen') return swHolenSeite();
   if (swAnsicht === 'verbinden') return swVerbindenSeite();
   if (swAnsicht === 'stand') return swStandSeite();
   if (swAnsicht === 'volk') return swVolkSeite();
@@ -81,14 +82,16 @@ function zeigeStockwaage() {
   // Waage einrichten bleibt frei (Koppeln → 1 Jahr Max); Stände und Meldungen brauchen Waage, die Karte Pro
   const stand = swStufeFrei('waage');
   main().innerHTML = kopf('Stockwaage', `<button class="haupt" onclick="swEinrichtenStart()">＋ Waage einrichten</button>
+      <button onclick="swHolenStart()">📷 Waage hinzufügen</button>
       ${swStufeKnopf('waage', 'Stand verbinden: Fortschritt der Waage und Abholen per Bluetooth', '📶 Stand verbinden', 'swVerbindenStart()')}${swStufeKnopf('waage', 'Meldungen der Waage aufs Handy und Zusammenfassung', '🔔 Meldungen', "swZus=null;swSeite('meldungen')")}
       <button onclick="swSeite('teilen')">🔒 Daten teilen</button>${swStufeKnopf('pro', 'Karte der Stände anderer Teilnehmer', '🗺 Karte', "swSeite('karte')")}
       <button onclick="swSeite('konto')">👤 Konto &amp; Stufe</button>${k.konto?.rolle === 'betreiber' ? `<button onclick="swSeite('betrieb')">🛠 Betrieb</button>` : ''}`) +
     swAblaufLeiste() + swFehlerZeile() +
     (swStaende == null ? '<p class="leise">Lade …</p>' : swStaende.length === 0
-      ? '<div class="karte">Noch keine Waage eingerichtet. Mit „＋ Waage einrichten“ beginnen.</div>'
+      ? '<div class="karte">Noch keine Waage eingerichtet. Mit „＋ Waage einrichten“ beginnen – oder eine fertig eingerichtete Waage mit „📷 Waage hinzufügen“ (Etikett scannen) übernehmen.</div>'
       : `<div class="raster">${swStaende.map(s => `<div class="karte" style="cursor:pointer" onclick="${stand ? `swStandOeffnen('${s.stand}')` : swHinweisAufruf('waage', 'Stand mit Gewicht, Ereignissen, Videos und Befehlen')}"><h4>${swName(s)}${stand ? '' : ' ' + swSchlossMarke('waage')}</h4>
           <div class="klein-t leise">Stand ${esc(s.stand)}${s.firmware ? ' · Firmware ' + esc(s.firmware) : ''}</div>
+          ${s.hinweis ? `<div class="klein-t" style="margin-top:4px">📝 ${esc(s.hinweis)}</div>` : ''}${s.ohne_master ? `<div class="klein-t rot-t" style="margin-top:4px">⚠ ${SW_OHNE_MASTER}</div>` : ''}
           <div style="margin-top:6px">Funk: <b>${swVor(s.letzter_funk)}</b> · hochgeladen: <b>${swVor(s.letzter_upload)}</b></div>
           <div class="klein-t">${zahl(s.messungen)} Messwerte von ${s.voelker} ${s.voelker === 1 ? 'Volk' : 'Völkern'}${s.letzte_messung ? ' · jüngster ' + fmtD(swDatum(s.letzte_messung).slice(0, 10)) : ''}</div>
         </div>`).join('')}</div>`) +
@@ -108,6 +111,200 @@ async function swLaden() {
   catch (e) { swStaende = swStaende || []; swFehler = e.message; swSchloss = e.stufe || null; }
   if (ansicht === 'stockwaage') render();
 }
+
+// ---------- Waage hinzufügen: Etikett scannen oder Code eintippen (Stockwaage Spec E2, 3.3) ----------
+// Auf dem Etikett steht der QR-Code „SWG1;<Nummer>;<Nachweis>“ (Nachweis 16 Zeichen Base32, darunter lesbar ABCD-EFGH-…).
+// Der Server prüft den Nachweis; ist die Waage ein eingerichteter Master ohne Kunde, gehört ihr Stand danach diesem Konto.
+// Der Nachweis bleibt nur im Speicher dieser Seite (nie in localStorage, nie in db). jsQR wird erst beim Antippen von „Kamera“ geladen.
+const SW_JSQR = 'https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js';
+const SW_OHNE_MASTER = 'Kein Master – Ersatz beim Betreiber einrichten lassen oder eine Waage dieses Stands als Master koppeln.';
+// Texte der Spec-Tabelle 3.3 wörtlich; Schlüssel = art der Antwort bzw. Status (403/409/429)
+const SW_HOLEN_TEXT = {
+  geholt: nr => `Waage ${nr} ist jetzt dein Stand.`,
+  schon_deins: 'Die Waage gehört dir schon.',
+  knoten: 'Das ist ein Knoten (Rähmchen). Er gehört zum Stand seines Masters und wird dort angelernt. Hier ist nichts zu tun.',
+  kein_master: 'Diese Waage ist kein eingerichteter Master. Ist sie ein Slave, gehört sie zum Stand ihres Masters und wird dort angelernt. Soll sie Master werden, bitte den Betreiber fragen.',
+  nicht_fertig: 'Diese Waage ist noch nicht fertig eingerichtet – bitte den Betreiber fragen.',
+  kamera: 'Das ist eine Kamera. Sie gehört zu der Waage, an der sie hängt. Hier ist nichts zu tun.', // Stockwaage E3, Spec 3.7
+  409: 'Diese Waage gehört einem anderen Konto – bitte den Betreiber fragen.',
+  403: 'Code stimmt nicht.',
+  429: 'Zu viele Versuche – bitte 10 Minuten warten.',
+};
+let swHolen = null;     // { modus: 'wahl'|'kamera'|'tippen', nummer, nachweis, hinweis, laeuft, ergebnis, strom, timer, startet, leinwand }
+// wie der Server (master_pc.js holenEingabe): Leerzeichen und Bindestriche weg, groß
+const swHolenSauber = x => typeof x === 'string' ? x.replace(/[\s-]/g, '').toUpperCase() : '';
+// QR-Inhalt vom Etikett → { nummer: 'W-0001', nachweis } oder null
+function swQrLesen(text) {
+  const m = /^SWG1;([WKRC])(\d{4});([A-Z2-7]{16})$/.exec(swHolenSauber(text));
+  return m ? { nummer: `${m[1]}-${m[2]}`, nachweis: m[3] } : null;
+}
+// Eingetippt: Nummer und Nachweis; der ganze QR-Text (Zwischenablage) in einem Feld geht auch, das andere ist dann leer oder passt
+function swEingabeLesen(nummer, nachweis) {
+  let n = swHolenSauber(nummer), w = swHolenSauber(nachweis);
+  const qr = t => { const m = /^SWG1;([^;]*);([^;]*)$/.exec(t); return m ? { n: m[1], w: m[2] } : null; };
+  const qn = qr(n), qw = qr(w);
+  if (qn && qw) return null;
+  if (qw) { if (n && n !== qw.n) return null; n = qw.n; w = qw.w; }
+  else if (qn) { if (w && w !== qn.w) return null; n = qn.n; w = qn.w; }
+  const m = /^([WKRC])(\d{4})$/.exec(n);
+  return m && /^[A-Z2-7]{16}$/.test(w) ? { nummer: `${m[1]}-${m[2]}`, nachweis: w } : null;
+}
+const swKameraDa = () => typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getUserMedia === 'function';
+const swHolenNeu = () => ({ modus: swKameraDa() ? 'wahl' : 'tippen', nummer: '', nachweis: '', hinweis: '', laeuft: false, ergebnis: null, strom: null, timer: null, startet: false });
+
+function swHolenStart() {
+  swKameraAus();
+  swHolen = swHolenNeu(); swAnsicht = 'holen'; swFehler = ''; swSchloss = null; swStopp(); render();
+}
+function swHolenZu() { swKameraAus(); swHolen = null; swAnsicht = 'liste'; swStaende = null; render(); }
+function swHolenZumStand(stand) { swKameraAus(); swHolen = null; swStandOeffnen(stand); }   // Stände-Liste bleibt (Name, Notiz)
+function swHolenModus(modus) { if (!swHolen) return; swKameraAus(); swHolen.modus = modus; swHolen.hinweis = ''; render(); }
+function swHolenAbbrechen() { swHolenModus(swKameraDa() ? 'wahl' : 'tippen'); }
+// Kamera aus: Bildprüfung anhalten, alle Spuren stoppen (sonst bleibt die Kamera-Anzeige am Handy an)
+function swKameraAus() {
+  const h = swHolen;
+  if (!h) return;
+  clearInterval(h.timer); h.timer = null;
+  if (h.strom) { for (const t of h.strom.getTracks()) { try { t.stop(); } catch {} } h.strom = null; }
+  const v = $('#sw-holen-video');
+  if (v) v.srcObject = null;
+}
+// Kamerabild an das (nach jedem render neue) Video-Element hängen
+function swHolenVideo() {
+  const h = swHolen, v = $('#sw-holen-video');
+  if (!h?.strom || !v || v.srcObject === h.strom) return;
+  v.srcObject = h.strom;
+  try { v.play?.()?.catch?.(() => {}); } catch {}
+}
+// Nur ein offener Start je Holen (h.startet): „Kamera“ während eines laufenden Starts zeigt nur wieder die Kamera-Karte, der laufende
+// Start hängt das Bild an, wenn er fertig ist – sonst blieb bei Kamera → Abbrechen → Kamera ein zweiter Strom offen.
+async function swHolenKamera() {
+  const h = swHolen;
+  if (!h || h.laeuft || h.strom) return;
+  h.modus = 'kamera'; h.hinweis = ''; h.ergebnis = null;
+  if (h.startet) return render();
+  h.startet = true; render();                                        // erst merken, dann zeichnen (swHolenSeite prüft h.startet)
+  const zumTippen = text => { if (swHolen === h) { h.modus = 'tippen'; h.hinweis = text; render(); } };
+  let strom;
+  try {
+    try {
+      await ladeSkript(SW_JSQR);
+      if (typeof globalThis.jsQR !== 'function') throw new Error('jsQR fehlt');
+    } catch { return zumTippen('Die Kamera-Erkennung konnte nicht geladen werden (kein Internet?) – bitte den Code eintippen.'); }
+    try { strom = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } }); }
+    catch { return h.modus === 'kamera' ? zumTippen('Keine Kamera oder keine Erlaubnis – bitte den Code eintippen.') : undefined; }
+  } finally { h.startet = false; }
+  // inzwischen abgebrochen, neues Holen, Seite verlassen oder schon ein Strom da → diese Kamera gleich wieder aus
+  if (swHolen !== h || h.modus !== 'kamera' || h.strom || ansicht !== 'stockwaage' || swAnsicht !== 'holen') {
+    for (const t of strom.getTracks()) { try { t.stop(); } catch {} }
+    return;
+  }
+  clearInterval(h.timer);
+  h.strom = strom; render(); swHolenVideo();
+  h.timer = setInterval(swHolenBild, 250);                           // etwa 4 Bilder je Sekunde prüfen
+}
+// Ein Bild prüfen: verkleinert (höchstens 640 px breit) in ein canvas, jsQR sucht den Code
+async function swHolenBild() {
+  const h = swHolen;
+  if (!h?.strom) return;
+  if (ansicht !== 'stockwaage' || swAnsicht !== 'holen') return swKameraAus();
+  if (h.laeuft) return;
+  const v = $('#sw-holen-video');
+  if (!v || !(v.readyState >= 2) || !v.videoWidth) return;
+  const f = Math.min(1, 640 / v.videoWidth), b = Math.round(v.videoWidth * f), hoe = Math.round(v.videoHeight * f);
+  const c = h.leinwand || (h.leinwand = document.createElement('canvas'));
+  c.width = b; c.height = hoe;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.drawImage(v, 0, 0, b, hoe);
+  const r = globalThis.jsQR(g.getImageData(0, 0, b, hoe).data, b, hoe, { inversionAttempts: 'dontInvert' });
+  if (!r?.data) return;
+  const d = swQrLesen(r.data);
+  if (!d) { const i = $('#sw-holen-info'); if (i) i.textContent = 'Kein Stockwaage-Etikett erkannt – den QR-Code auf dem Etikett der Waage zeigen.'; return; }
+  swKameraAus();
+  h.modus = swKameraDa() ? 'wahl' : 'tippen';
+  return swHolenSenden(d);
+}
+function swHolenTippen() {
+  const h = swHolen;
+  if (!h) return;
+  h.nummer = $('#sw-holen-nr')?.value || ''; h.nachweis = $('#sw-holen-nw')?.value || '';
+  const d = swEingabeLesen(h.nummer, h.nachweis);
+  if (!d) { h.hinweis = 'Nummer (z. B. W-0001) und Nachweis (16 Zeichen vom Etikett) prüfen.'; h.ergebnis = null; return render(); }
+  return swHolenSenden(d);
+}
+async function swHolenSenden(daten) {
+  const h = swHolen;
+  if (!h || h.laeuft || !daten) return;                              // Doppelklick: nur ein Aufruf
+  h.laeuft = true; h.ergebnis = null; h.hinweis = ''; render();
+  let erg;
+  try {
+    const j = await swAbruf('/api/app/waage-holen', { method: 'POST', body: JSON.stringify({ nummer: daten.nummer, nachweis: daten.nachweis }) });
+    const t = SW_HOLEN_TEXT[j.art];
+    erg = { art: j.art, stand: j.stand || null, erfolg: j.art === 'geholt' || j.art === 'schon_deins',
+      text: typeof t === 'function' ? t(daten.nummer) : t || 'Unerwartete Antwort vom Server.' };
+    if (j.stand) {                                                   // Stände neu, damit Name und Notiz des Stands da sind
+      try { swStaende = swBleMerken((await swAbruf('/api/app/staende')).staende); } catch { /* Liste lädt beim Zurückgehen neu */ }
+    }
+    if (j.art === 'geholt') {                                        // Waage mit Nachweis → evtl. Max-Jahr: Stufe gleich neu, nicht erst in 1 h
+      try { const i = await swAbruf('/api/app/ich'); stufeMerken(i.stufe, i.lizenz); } catch { /* bleibt bis zum nächsten Auffrischen */ }
+    }
+  } catch (e) { erg = { art: null, stand: null, erfolg: false, text: SW_HOLEN_TEXT[e.status] || e.message }; }
+  h.laeuft = false; h.ergebnis = erg;
+  if (erg.erfolg) { h.nummer = ''; h.nachweis = ''; }
+  if (swHolen === h && ansicht === 'stockwaage') render();
+}
+function swHolenSeite() {
+  if (!swHolen) swHolen = swHolenNeu();
+  const h = swHolen, e = h.ergebnis, kamera = swKameraDa();
+  // Kamera-Karte ohne Bild und ohne laufenden Start (Seite verlassen, Kamera gestoppt) → zurück zur Wahl bzw. zum Eintippen
+  if (h.modus === 'kamera' && !h.strom && !h.startet) h.modus = kamera ? 'wahl' : 'tippen';
+  const st = e?.stand ? (swStaende || []).find(x => x.stand === e.stand) || { stand: e.stand } : null;
+  const ergebnis = !e ? '' : `<div class="karte" style="max-width:520px;margin-bottom:12px">
+      <p ${e.erfolg ? 'style="color:var(--gruen)"' : e.art ? '' : 'class="rot-t"'}><b>${e.erfolg ? '✓ ' : ''}${esc(e.text)}</b></p>
+      ${st ? `<p><b>${swName(st)}</b> <span class="leise klein-t">Stand ${esc(st.stand)}</span></p>${st.hinweis ? `<p class="klein-t">📝 ${esc(st.hinweis)}</p>` : ''}
+        ${st.ohne_master ? `<p class="klein-t rot-t">⚠ ${SW_OHNE_MASTER}</p>` : ''}` : ''}
+      ${e.erfolg ? `<div class="zeile"><button class="haupt" onclick="swHolenZumStand('${esc(e.stand)}')">Zum Stand</button>
+        <button onclick="swHolenStart()">Noch eine Waage hinzufügen</button></div>` : ''}</div>
+    ${e.art === 'geholt' ? swVolkFrage(e.stand) : ''}`;
+  const hinweis = h.hinweis ? `<p class="rot-t klein-t">${esc(h.hinweis)}</p>` : '';
+  const tippen = `<div class="karte" style="max-width:520px">
+      <h4>⌨ Code eintippen</h4>
+      <div class="klein-t leise">Steht auf dem Etikett der Waage: Nummer und darunter der Nachweis (16 Zeichen). Leerzeichen und Bindestriche sind egal.</div>
+      <label>Nummer<input id="sw-holen-nr" value="${esc(h.nummer)}" placeholder="W-0001" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
+      <label>Nachweis<input id="sw-holen-nw" value="${esc(h.nachweis)}" placeholder="ABCD-EFGH-JKLM-NPQR" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
+      ${hinweis}
+      <div class="zeile" style="margin-top:10px"><button class="haupt" onclick="swHolenTippen()" ${h.laeuft ? 'disabled' : ''}>Waage holen</button>
+        ${kamera ? '<button onclick="swHolenKamera()">📷 Kamera</button>' : ''}</div></div>`;
+  const wahl = `<div class="karte" style="max-width:520px">
+      <p>Den QR-Code auf dem Etikett der Waage scannen. Geht die Kamera nicht, den Code vom Etikett eintippen.</p>
+      ${hinweis}
+      <div class="zeile"><button class="haupt" onclick="swHolenKamera()" ${h.laeuft ? 'disabled' : ''}>📷 Kamera</button>
+        <button onclick="swHolenModus('tippen')">⌨ Code eintippen</button></div></div>`;
+  const kameraKarte = `<div class="karte" style="max-width:520px">
+      <video id="sw-holen-video" autoplay muted playsinline style="width:100%;max-height:60vh;background:#000;border-radius:6px"></video>
+      <p id="sw-holen-info" class="klein-t leise">${h.strom ? 'QR-Code auf dem Etikett ins Bild halten …' : 'Kamera wird gestartet …'}</p>
+      <div class="zeile"><button onclick="swHolenAbbrechen()">Abbrechen</button><button onclick="swHolenModus('tippen')">⌨ Code eintippen</button></div></div>`;
+  const eingabe = e?.erfolg ? '' : h.laeuft ? '<p class="leise">Frage den Server …</p>'
+    : h.modus === 'kamera' ? kameraKarte : h.modus === 'tippen' || !kamera ? tippen : wahl;
+  main().innerHTML = kopf('📷 Waage hinzufügen', '<button onclick="swHolenZu()">← Zurück</button>') + ergebnis + eingabe;
+  swHolenVideo();
+}
+
+// ---------- Volk-Frage: welches Volk steht auf Waage Nr. 1 (Master)? ----------
+// Nach dem Holen und beim ersten Öffnen eines Stands, dessen Master noch keinem Volk zugeordnet ist. Einmal je Stand
+// (db.einstellungen.swVolkGefragt[stand], gemerkt bei Antwort oder „Später“). Ohne aktive Völker in der App keine Frage.
+function swVolkFrage(stand) {
+  const aktiv = db.voelker.filter(v => v.status !== 'aufgelöst');
+  if (!stand || db.einstellungen.swVolkGefragt?.[stand] || swVolkVon(stand, 1) || !aktiv.length) return '';
+  return `<div class="karte" style="max-width:520px;margin:12px 0"><h4>Welches Volk steht auf dieser Waage?</h4>
+    <div class="klein-t leise">Waage Nr. 1 (Master) dieses Stands. Weitere Waagen ordnest du am Stand unter „Völker“ zu.</div>
+    <div class="zeile" style="margin-top:8px"><select onchange="swVolkAntwort('${esc(stand)}',this.value)"><option value="">– Volk wählen –</option>${aktiv
+      .map(v => `<option value="${esc(v.id)}">${esc(v.name)}</option>`).join('')}</select>
+      <button onclick="swVolkSpaeter('${esc(stand)}')">Später</button></div></div>`;
+}
+const swVolkMerken = stand => { (db.einstellungen.swVolkGefragt ||= {})[stand] = true; };
+function swVolkAntwort(stand, volkId) { if (!volkId) return; swVolkMerken(stand); swZuordnen(stand, 1, volkId); }
+function swVolkSpaeter(stand) { swVolkMerken(stand); speichern(); render(); }
 
 // ---------- Stufe: Schlösser und Ablauf-Leiste (stufe.js liefert Stand, Namen und Hinweis) ----------
 // Reicht die Stufe? Eigener Server: alles frei (Max für alle). Noch nie vom Server gehört (gerade angemeldet, noch nicht geladen):
@@ -438,6 +635,9 @@ function swStandSeite() {
       <button onclick="swBefehl('bearbeitung',0,120,'Stand 2 h in Bearbeitung')">🛠 Bearbeitung 2 h</button>
       <button onclick="fuStart('${s.stand}')">🍯 Füttern</button><button onclick="swBefehlFragen()">⚙ Befehl</button>`) +
     swFehlerZeile() +                                                // 402 → Schloss statt roter Zeile, angemeldet bleiben
+    (s.ohne_master ? `<ul class="hinweise"><li>${SW_OHNE_MASTER}</li></ul>` : '') +
+    (s.hinweis ? `<p class="klein-t">📝 Notiz vom Betreiber: ${esc(s.hinweis)}</p>` : '') +
+    swVolkFrage(s.stand) +                                           // vom Betreiber zugeordnet: einmal fragen, welches Volk auf Waage 1 steht
     `<div class="raster">
       <div class="karte kachel"><b>${b?.gesamt_kg != null ? zahl(b.gesamt_kg, 1) + ' kg' : '–'}</b>Stand gesamt${b ? ' · ' + swVor(b.zeit) : ''}</div>
       <div class="karte kachel"><b>${b?.median_heute_kg != null ? (b.median_heute_kg > 0 ? '+' : '') + zahl(b.median_heute_kg, 2) + ' kg' : '–'}</b>heute je Volk (Mittel)${b?.voelker_im_flug != null ? ` · ${b.voelker_im_flug} fliegen` : ''}</div>

@@ -90,5 +90,21 @@ function zeigeEinstellungen() {
       <div class="karte"><label class="klein-t">Stundenlohn für die Arbeitszeit (€)<input type="number" min="0" step="0.5" value="${lohn() ?? ''}" onchange="lohnSetzen(this.value)"></label></div>
       <div class="karte"><label class="check" style="margin:0"><input type="checkbox" ${db.einstellungen.wtErinnerung !== false ? 'checked' : ''} onchange="db.einstellungen.wtErinnerung=this.checked;speichern()"> Erinnerung Läuse prüfen (Waldtracht)</label>
         <div class="leise klein-t">Aufgabe „Zweige auf Läuse prüfen“ am 25.4. und am 10.12. für Standplätze mit Stockwaage und mindestens 20 % Nadelwald im Flugradius.</div></div></div>
-    <div class="raster" style="margin-top:12px">${nektarHtml()}</div>`;
+    <div class="raster" style="margin-top:12px">${nektarHtml()}${farbeHtml()}</div>`;
+}
+
+// Kartenfarben der Feldgruppen (Trachtpotenzial-Karte). Nur gültige Farben #rrggbb werden gespeichert.
+function farbeSetzen(key, hex) {
+  if (!/^#[0-9a-f]{6}$/i.test(hex || '')) return;
+  (db.einstellungen.feldFarben ??= {})[key] = hex; speichern(); render();
+}
+function farbeStandard() { delete db.einstellungen.feldFarben; speichern(); render(); }
+function farbeHtml() {
+  const eigen = db.einstellungen.feldFarben || {};
+  // „ohne Tracht“ wie auf der Karte: Trachtgruppe mit Richtwert 0 (z. B. Feldfutter) gilt als ohne Tracht
+  const gruppen = [...NEKTAR.map(g => [g[0], g[1], !(nektarWert(g)[1] > 0)]), ...OHNE_TRACHT.map(g => [g[0], g[1], true]), [OT_SONST[0], OT_SONST[1], true]];
+  return `<div class="karte"><h4>Kartenfarben</h4>${gruppen.map(([k, n, ot]) => `<div class="ord-zeile">
+      <input type="color" value="${feldFarbe(k)}" style="width:44px;padding:0" onchange="farbeSetzen('${k}',this.value)">
+      <span style="flex:1">${esc(n)}${ot ? ' <span class="leise klein-t">· ohne Tracht</span>' : ''}${/^#[0-9a-f]{6}$/i.test(eigen[k] || '') ? ' <span class="leise klein-t">· eigene Farbe</span>' : ''}</span></div>`).join('')}
+    ${db.einstellungen.feldFarben ? '<button class="klein" style="margin-top:8px" onclick="farbeStandard()">Standardfarben</button>' : ''}</div>`;
 }
