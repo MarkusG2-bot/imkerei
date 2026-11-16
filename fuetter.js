@@ -71,11 +71,11 @@ function fuKarte(v) {
   return `<h3>Fütterung ${fuSaisonText(j)}</h3><div class="karte">
       Gefüttert: <b>${zahl(futter, 1)} kg Futter</b> = ${zahl(fuGefuettert(v.id, j), 1)} kg Zucker · Ziel ${zahl(fuZiel(v), 1)} kg Zucker ·
       ${marke(fuRestText(v), fuRest(v) <= 0.05 ? 'gruen' : 'gelb')}${vor.length ? ` · vorgebucht ${zahl(vor.reduce((s, f) => s + (f.kg || 0), 0), 1)} kg` : ''}
-      <div class="zeile" style="margin-top:6px"><button class="klein" onclick="bearbeiten('fuetterungen',null,{volkId:'${v.id}'})">+ Fütterung</button>
-        <button class="klein" onclick="fuZielSetzen('${v.id}')">Ziel ändern</button></div></div>` +
+      <div class="zeile" style="margin-top:6px"><button class="klein" onclick="bearbeiten('fuetterungen',null,{volkId:${jsText(v.id)}})">+ Fütterung</button>
+        <button class="klein" onclick="fuZielSetzen(${jsText(v.id)})">Ziel ändern</button></div></div>` +
     (fs.length ? tabelle(['Datum', 'Futter', 'Mischung', 'Zucker', 'Zustand', ''], fs.map(f => [fmtD(f.datum), zahl(f.kg, 1) + ' kg', esc(f.mischung),
       zahl(fuZucker(f), 1) + ' kg', f.zustand === 'gebucht' ? marke(f.quelle === 'Waage' ? 'Waage' : 'gebucht', 'gruen') : marke('vorgebucht', 'gelb'),
-      `<button class="klein" onclick="bearbeiten('fuetterungen','${f.id}')">✎</button>`])) : '');
+      `<button class="klein" onclick="bearbeiten('fuetterungen',${jsText(f.id)})">✎</button>`])) : '');
 }
 function fuZielSetzen(id) {
   const v = volk(id), w = prompt(`Ziel für ${v.name} in kg Zucker je Saison (leer = Standard ${zahl(fuEinst().ziel, 1)} kg):`, v.futterZiel ?? '');
@@ -103,7 +103,7 @@ async function fuBefehl(art, volkNr, wert, text) {
 
 function fuStandSeite() {
   const e = fuEinst(), vs = fuVoelker(), r = fuOffen(), name = fuS.stand ? swName((swStaende || []).find(x => x.stand === fuS.stand) || { stand: fuS.stand }) : sName(fuS.standortId);
-  const zur = `<button onclick="swStandOeffnen('${fuS.stand}')">← Zurück</button>`;
+  const zur = `<button onclick="swStandOeffnen(${jsText(fuS.stand)})">← Zurück</button>`;
   const einst = `<details class="karte" style="margin-top:12px"><summary>⚙ Einstellungen Fütterung</summary><div class="felder" style="margin-top:8px">
       <label>Ziel je Volk und Saison (kg Zucker)<input id="fu-ziel" type="number" step="0.5" min="0" value="${e.ziel}"></label>
       <label>Zuckeranteil Fertigfutter (%)<input id="fu-fertig" type="number" step="1" min="1" max="100" value="${e.fertig}"></label>
@@ -116,7 +116,7 @@ function fuStandSeite() {
   if (r) {
     const fs = fuDerRunde(r), vor = fs.filter(f => f.zustand === 'vorgebucht');
     if (r.stand && vor.some(f => f.waage) && Date.now() - (fuGeprueft[r.id] || 0) > 60000) setTimeout(() => fuMessen(r.id), 0);
-    main().innerHTML = kopf(`🍯 Füttern · ${esc(name)}`, zur + (r.stand ? `<button onclick="swVerbindenStart('${r.stand}')">📶 Verbinden</button>` : '')) +
+    main().innerHTML = kopf(`🍯 Füttern · ${esc(name)}`, zur + (r.stand ? `<button onclick="swVerbindenStart(${jsText(r.stand)})">📶 Verbinden</button>` : '')) +
       (swFehler ? `<p class="rot-t">${esc(swFehler)}</p>` : '') +
       `<div class="karte">Vorgebucht ${new Date(r.start * 1000).toLocaleString('de-AT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}
         · ${r.modus === 'waage' ? 'Erkennung durch die Waage' : 'Knopf „Fertig gefüttert“'}${r.geschirr ? ` · Futtergeschirr ${zahl(r.geschirr, 1)} kg wird abgezogen` : ''}
@@ -125,10 +125,10 @@ function fuStandSeite() {
       tabelle(['Volk', 'Waage', 'Vorgebucht', 'Waage misst', 'Buchen (kg)'], fs.map(f => [esc(volk(f.volkId)?.name || '?'), f.waage ? 'Nr. ' + f.waage : '–',
         zahl(f.plan, 1) + ' kg', f.zustand === 'gebucht' ? marke('gebucht', 'gruen') : f.gemessen != null ? '<b>' + zahl(f.gemessen, 1) + ' kg</b>' : f.waage ? '<span class="leise">wartet …</span>' : '–',
         f.zustand === 'gebucht' ? zahl(f.kg, 1) : `<input id="fu-b-${f.id}" type="number" step="0.1" min="0" style="width:80px" value="${f.gemessen ?? f.plan}">`])) +
-      `<div class="zeile" style="margin-top:10px">${!r.fertig ? `<button class="haupt" onclick="fuFertig('${r.id}')">✔ Fertig gefüttert</button>` : ''}
-        ${vor.length ? `<button ${r.fertig || r.modus === 'waage' ? 'class="haupt"' : ''} onclick="fuBuchen('${r.id}')">Mengen buchen</button>` : ''}
-        ${r.stand && vor.some(f => f.waage) ? `<button onclick="fuGeprueft={};fuMessen('${r.id}')">Waage prüfen</button>` : ''}
-        <button class="gefahr" onclick="fuAbbrechen('${r.id}')">Abbrechen</button></div>` + einst;
+      `<div class="zeile" style="margin-top:10px">${!r.fertig ? `<button class="haupt" onclick="fuFertig(${jsText(r.id)})">✔ Fertig gefüttert</button>` : ''}
+        ${vor.length ? `<button ${r.fertig || r.modus === 'waage' ? 'class="haupt"' : ''} onclick="fuBuchen(${jsText(r.id)})">Mengen buchen</button>` : ''}
+        ${r.stand && vor.some(f => f.waage) ? `<button onclick="fuGeprueft={};fuMessen(${jsText(r.id)})">Waage prüfen</button>` : ''}
+        <button class="gefahr" onclick="fuAbbrechen(${jsText(r.id)})">Abbrechen</button></div>` + einst;
     return;
   }
   const lager = fuLagerOpts(), m = e.mischung;

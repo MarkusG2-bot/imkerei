@@ -1,12 +1,14 @@
 // Service Worker: App funktioniert auch ohne Empfang am Bienenstand und meldet fällige Arbeiten.
 importScripts('fachlogik.js');
-const CACHE = 'imkerei-1.6.0'; // Version der App, wird beim Update gesetzt (gleich wie VERSION in app.js)
+const CACHE = 'imkerei-1.7.0'; // Version der App, wird beim Update gesetzt (gleich wie VERSION in app.js)
 const DATEIEN = ['./', 'index.html', 'style.css', 'fachlogik.js', 'zusatz.js', 'rechnung.js', 'verkauf.js', 'arbeit.js', 'quellen.js', 'ertrag.js', 'suche.js', 'sperrzonen.js', 'fuetter.js', 'stockwaage.js', 'satellit.js', 'stufe.js', 'waldtracht.js', 'anpassen.js', 'app.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png',
   'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css', 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js'];
 
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(DATEIEN)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE && k !== 'imkerei-status').map(k => caches.delete(k)))).then(() => self.clients.claim())));
 
+// Leaflet lädt index.html mit integrity + crossorigin="anonymous": die Anfrage ist dann CORS (unpkg erlaubt das), fetch(e.request)
+// prüft die Prüfsumme mit, und die Antwort ist nicht „opaque“ – r.ok gilt, sie wird wie bisher in den Cache gelegt.
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   // Bibliotheken (Karte, PDF-Leser, Texterkennung samt Sprachdaten) nach dem ersten Laden auch offline

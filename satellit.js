@@ -178,12 +178,13 @@ function satLetzt(sid, jahr) {
 
 // ---------- Anzeige-Bausteine (Potenzial) ----------
 const SAT_FRAGE = { raps: ['Raps blüht hier', 'kein Raps'], sonnenblume: ['Sonnenblumen blühen hier', 'keine Sonnenblumen'], phacelia: ['Phacelia blüht hier', 'keine Phacelia'] };
-const satKomma = x => x.toFixed(2).replace('.', ',');
-const satJahre = n => `${n} Jahr${n === 1 ? '' : 'e'}`;
-function satTag(d) { return d ? `${+d.slice(8, 10)}.${+d.slice(5, 7)}.` : '–'; }
+// Werte vom Server nie roh ins HTML (F-37): Zahlen über Number(), Texte über esc()
+const satKomma = x => Number(x).toFixed(2).replace('.', ',');
+const satJahre = x => { const n = Number(x); return `${n} Jahr${n === 1 ? '' : 'e'}`; };
+function satTag(d) { return d ? `${+String(d).slice(8, 10)}.${+String(d).slice(5, 7)}.` : '–'; }
 // „24.4.–12.5., Höhepunkt 3.5. ±2“; ohne Ende „ab 24.4., …“
 function satFensterText(b) {
-  const hp = `Höhepunkt ${satTag(b.hoehepunkt)}${b.plusminus != null ? ' ±' + b.plusminus : ''}`;
+  const hp = `Höhepunkt ${satTag(b.hoehepunkt)}${b.plusminus != null ? ' ±' + Number(b.plusminus) : ''}`;
   return !b.beginn ? hp : b.ende ? `${satTag(b.beginn)}–${satTag(b.ende)}, ${hp}` : `ab ${satTag(b.beginn)}, ${hp}`;
 }
 // Mahd-Gruppen außer den Wiesen (Spec 8b), Reihenfolge in der Kachel
@@ -191,9 +192,9 @@ const SAT_FUTTER = ['klee', 'kleegras', 'luzerne', 'esparsette', 'feldfutter'];
 const satName = g => (typeof NEKTAR !== 'undefined' && NEKTAR.find(x => x[0] === g)?.[1]) || g;
 // Faktor da → eingerechnet; nur vorläufig (weniger als 2 Jahre) → angezeigt, nicht eingerechnet. name: Futter-Gruppe (Futterfaktor), sonst Wiesen
 function wiesenText(w, name = 'Wiesen') {
-  const statt = w.theoretisch ? ` statt ${w.theoretisch}` : '';
-  if (w.faktor != null) return `${name}: mittlere Blühdauer ${w.bluehtage_mittel} Tage${statt} (Satellit, ${satJahre(w.jahre)}) → × ${satKomma(w.faktor)}`;
-  return `${name}: mittlere Blühdauer ${w.bluehtage_mittel} Tage${statt} (Satellit, vorläufig aus ${satJahre(w.jahre)}) → ${w.vorlaeufig != null ? `× ${satKomma(w.vorlaeufig)}, ` : ''}noch nicht eingerechnet`;
+  const statt = w.theoretisch ? ` statt ${esc(w.theoretisch)}` : '';
+  if (w.faktor != null) return `${name}: mittlere Blühdauer ${esc(w.bluehtage_mittel)} Tage${statt} (Satellit, ${satJahre(w.jahre)}) → × ${satKomma(w.faktor)}`;
+  return `${name}: mittlere Blühdauer ${esc(w.bluehtage_mittel)} Tage${statt} (Satellit, vorläufig aus ${satJahre(w.jahre)}) → ${w.vorlaeufig != null ? `× ${satKomma(w.vorlaeufig)}, ` : ''}noch nicht eingerechnet`;
 }
 // Letzter Punkt der Mahdkurve, dazu erster und mittlerer Schnitt; „teils Radar“, wenn ein Schnitt (mit) aus Sentinel-1 stammt;
 // unsicher_ha: erste Schnitte nur aus Radar, noch ohne Nachkontrolle. name: Mahd-Gruppe (sonst die Wiesen zusammen)
@@ -208,7 +209,7 @@ function mahdText(m, name) {
 function umbruchText(u, name = 'Wiese') { return `Umbruch erkannt am ${satTag(u.datum)} (${zahl(u.ha, 1)} ha, zählt nicht mehr als ${name})`; }
 // Verworfene Radar-Schnitte; praezisierung_regen (S2-Schnitt gilt, nur das Radar-Datum fiel weg) zählt nicht dazu
 function verworfenText(v) {
-  const n = (v?.regen || 0) + (v?.blattgruen || 0);
+  const n = (Number(v?.regen) || 0) + (Number(v?.blattgruen) || 0);
   if (!n) return '';
   return `${n} Radar-Hinweis${n === 1 ? '' : 'e'} verworfen (${[v.regen && 'Regen', v.blattgruen && 'Blattgrün unverändert'].filter(Boolean).join(' / ')})`;
 }
@@ -263,12 +264,12 @@ function satKachel(a, sid, r) {
     return `<p class="leise klein-t">${satOhneText(st) || 'Satellitenwerte werden vorbereitet – erste Werte nach der nächsten Nacht'}.</p>`;
   }
   const rSat = a.r_km ?? (r != null ? satR(r) : null), kreis = rSat != null && r != null && rSat !== r ? ` · im Satellitenkreis ${zahl(rSat)} km` : '';
-  const knopf = (g, stimmt, text) => `<button class="klein" onclick="satBestaetigen('${esc(sid)}','${g}',${a.jahr},${stimmt})">${esc(text)}</button>`;
+  const knopf = (g, stimmt, text) => `<button class="klein" onclick="satBestaetigen(${jsText(sid)},${jsText(g)},${Number(a.jahr)},${!!stimmt})">${esc(text)}</button>`;
   const knoepfe = (...k) => `<div class="zeile" style="margin-top:4px">${k.join(' ')}</div>`;
   // Knöpfe nur bei vermuteten Feldern (Jahr ohne AMA-Jahrgang); die eigene Aussage lässt sich jederzeit umkehren
   const zeilen = (a.bluete || []).filter(b => b.hoehepunkt).map(b => {
     const frage = b.vermutet && SAT_FRAGE[b.gruppe];
-    const vermerk = b.bestaetigt ? 'von dir bestätigt' : b.vermutet ? `vermutet – die AMA-Felder für ${a.jahr} fehlen noch` : '';
+    const vermerk = b.bestaetigt ? 'von dir bestätigt' : b.vermutet ? `vermutet – die AMA-Felder für ${esc(a.jahr)} fehlen noch` : '';
     return `<li><b>${esc(satName(b.gruppe))}</b> (${zahl(b.ha, 1)} ha): ${satFensterText(b)}${vermerk ? ` <span class="leise klein-t">· ${vermerk}</span>` : ''}
       ${!frage ? '' : b.bestaetigt ? knoepfe(knopf(b.gruppe, false, 'doch ' + frage[1])) : knoepfe(knopf(b.gruppe, true, frage[0]), knopf(b.gruppe, false, frage[1]))}</li>`;
   });
@@ -281,21 +282,21 @@ function satKachel(a, sid, r) {
   if (a.obst?.hoehepunkt) zeilen.push(`<li><b>Obstblüte</b> (${zahl(a.obst.ha, 1)} ha): ${satFensterText(a.obst)} <span class="leise klein-t">· Versuch – noch unbestätigt</span></li>`);
   const st = a.stand || {};
   const stand = !st.letzter_tag ? 'noch keine brauchbare Aufnahme' : st.luecke_tage >= SAT_LUECKE ? `keine Aufnahme seit ${satTag(st.letzter_tag)}` : `Stand ${satTag(st.letzter_tag)}`;
-  return `<div class="karte" style="margin:12px 0"><h4>Satellit ${a.jahr ?? ''}${kreis}</h4>${zeilen.length ? `<ul class="hinweise">${zeilen.join('')}</ul>` : '<p class="leise klein-t">Noch keine Blüte und kein Schnitt erkannt.</p>'}
+  return `<div class="karte" style="margin:12px 0"><h4>Satellit ${esc(a.jahr ?? '')}${kreis}</h4>${zeilen.length ? `<ul class="hinweise">${zeilen.join('')}</ul>` : '<p class="leise klein-t">Noch keine Blüte und kein Schnitt erkannt.</p>'}
     <p class="leise klein-t">${stand} · ${satQuelle(a)}</p></div>`;
 }
 
 // ---------- Anzeige-Bausteine (Vegetation & Wetter) ----------
 // Kachel „Grün im Flugradius“: NDVI 1.4.–30.9., dieses Jahr grün, Vorjahr grau gestrichelt; ohne Werte leer
 function satVegKachel(a, vorjahr) {
-  const tag = d => (Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10)) - Date.UTC(+d.slice(0, 4), 3, 1)) / 864e5;
+  const tag = x => { const d = String(x); return (Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10)) - Date.UTC(+d.slice(0, 4), 3, 1)) / 864e5; };
   const punkte = x => (x?.vegetation || []).filter(([d, v]) => typeof v === 'number' && isFinite(v) && tag(d) >= 0 && tag(d) <= 182)
     .map(([d, v]) => `${tag(d)},${(100 - Math.max(0, Math.min(1, v)) * 100).toFixed(1)}`);
   const jahre = [[a, '#3d8b40', ''], [vorjahr, '#999', ' stroke-dasharray="4 3"']].map(([x, farbe, strich]) => ({ x, farbe, strich, p: punkte(x) })).filter(j => j.p.length);
   if (!jahre.length) return '';
   const jahrVon = x => x.jahr ?? x.vegetation[0][0].slice(0, 4);
   const linien = jahre.map(j => `<polyline fill="none" stroke="${j.farbe}" stroke-width="2.5"${j.strich} vector-effect="non-scaling-stroke" points="${j.p.join(' ')}"/>`).join('');
-  const legende = jahre.map(j => `<span style="color:${j.farbe}">${j.strich ? '- -' : '—'} ${jahrVon(j.x)}</span>`).join(' · ');
+  const legende = jahre.map(j => `<span style="color:${j.farbe}">${j.strich ? '- -' : '—'} ${esc(jahrVon(j.x))}</span>`).join(' · ');
   return `<div class="karte" style="margin:12px 0"><h4>Grün im Flugradius</h4>
     <svg class="diagramm" viewBox="0 0 183 100" preserveAspectRatio="none"><line x1="0" x2="183" y1="50" y2="50" stroke="#ccc" stroke-dasharray="2 3" vector-effect="non-scaling-stroke"/>${linien}</svg>
     <div class="leise klein-t" style="display:flex;justify-content:space-between"><span>1.4.</span><span>1.6.</span><span>1.8.</span><span>30.9.</span></div>

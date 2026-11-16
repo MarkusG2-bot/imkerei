@@ -1,5 +1,5 @@
 // ---------- Daten ----------
-const VERSION = '1.6.0'; // wird beim Update gesetzt, muss zu CACHE in sw.js passen
+const VERSION = '1.7.0'; // wird beim Update gesetzt, muss zu CACHE in sw.js passen
 const KEY = 'imkerei-db-v1';
 const leer = () => ({ standorte: [], voelker: [], durchsichten: [], behandlungen: [], ernten: [], lager: [], bewegungen: [], aufgaben: [], wanderungen: [], varroa: [], vorschlaege: {}, einstellungen: {}, visBestaetigt: {}, buchungen: [], investitionen: [], beobachtungen: [], rechnungen: [], verkaeufe: [], abfuellungen: [], arbeitszeiten: [], sperrzonen: [], fuetterungen: [], fuetterRunden: [], waldbeobachtungen: [] });
 let db = laden();
@@ -34,7 +34,8 @@ function visErledigt(id) { db.visBestaetigt[id] = heute(); speichern(); render()
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const fmtD = d => d ? d.split('-').reverse().join('.') : '–';
+// maskiert: das Datum kann auch vom Stockwaage-Server kommen (F-37) – ein fremder Text wird nie zu HTML
+const fmtD = d => d ? esc(String(d).split('-').reverse().join('.')) : '–';
 const zahl = (n, st = 1) => n == null ? '–' : Number(n).toLocaleString('de-AT', { maximumFractionDigits: st });
 const nachDatum = (a, b) => (b.datum || '').localeCompare(a.datum || '');
 const standort = id => db.standorte.find(s => s.id === id);

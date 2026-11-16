@@ -2,6 +2,26 @@
 
 Neueste Version oben. Die Version steht in der App oben neben „Imkerei“.
 
+## Version 1.7.0 · 16.11.2026 · Stockwaage sicherer: Freischaltung, Löschfrist, Anmeldungen, Archiv, Master neu koppeln
+Geänderte Dateien: stockwaage.js, satellit.js, waldtracht.js, fuetter.js, app.js, zusatz.js, index.html, sw.js, server.js. Stand vor der Änderung: Ordner sicherung-1.6.0 (in Imkerei-sicherungen).
+
+| Wunsch | Umsetzung |
+|--------|-----------|
+| Neue Konten schalte nur ich frei | Nach dem Registrieren steht unter Stockwaage → 👤 Konto & Stufe „Dein Konto wartet auf die Freischaltung durch den Betreiber.“ mit „↻ Beim Server nachfragen“. Was bis dahin gesperrt ist, zeigt diesen Satz gelb statt einer roten Fehlermeldung; man bleibt angemeldet. Alles, was nur am Handy läuft, geht wie bisher. |
+| Zu viele falsche Anmeldungen bremsen | Anmelden sagt „Zu viele Versuche – bitte in N Minuten wieder.“ (gelb). Ein Konto in der Löschfrist sagt „Dieses Konto wird am … gelöscht. Der Betreiber kann es zurückholen.“ |
+| Konto löschen mit 30 Tagen Wartefrist | Konto & Stufe → Konto löschen: „Dein Konto wird gesperrt und in 30 Tagen gelöscht. Bis dahin kann es der Betreiber zurückholen.“ Danach steht das Datum der Löschung da. |
+| Sehen, wo ich angemeldet bin | Konto & Stufe → „Meine Anmeldungen“ mit „Alle anderen abmelden“. Bei einem älteren Server ohne Liste steht ein ruhiger Satz. |
+| Alte Daten bleiben beim alten Konto | Ein Archiv-Stand steht in der Liste mit „Archiv – nur zum Ansehen“ und dem Datum; dort gibt es keine Befehle, kein Füttern, kein Koppeln. |
+| Eigenen Master selbst neu koppeln | Stockwaage → Stand → „🔗 Master neu koppeln“: Passwort eingeben, Code holen, dann wie beim Einrichten am Master eintragen. Das Passwort wird am Handy nicht gespeichert. |
+| App härten (Sicherheitstest) | Werte vom Server (Stockwaage, Satellit, Waldtracht) werden überall nur als Text angezeigt – auch Datum und Jahr in Kurven und in der Stockkarte – und können keinen Code mehr in Knöpfe oder Seiten schmuggeln. Die Kartenbibliothek (Leaflet) wird nur mit passender Prüfsumme geladen. Die Vorschau am PC liefert nur Dateien aus dem App-Ordner. |
+| Keine Dauer-Abfragen bei Fehlern | „Daten teilen“, „Karte“, „Betrieb“ und „Meldungen“ fragen bei einer Fehlerantwort (z. B. Konto wartet) nur einmal je Öffnen, statt den Server ständig neu zu fragen. |
+| Meldungen kommen nach dem Neu-Anmelden weiter | Nach dem Anmelden und beim Öffnen von Stockwaage → 🔔 Meldungen meldet die App das Meldungs-Abo dieses Handys von selbst wieder am Server an (ohne neue Rückfrage). Gehört es einem anderen Konto, richtet sie es neu ein; geht das nicht, steht „Meldungen bitte aus- und wieder einschalten.“ |
+| Bluetooth-Abholung | Bestätigt der Server ein Stück nicht, schickt die App nichts an die Waage und sagt „Der Server hat dieses Stück nicht bestätigt – bitte über den Handy-Hotspot abgleichen (📶 Stand verbinden).“ |
+
+Hinweise: Mit einem älteren Stockwaage-Server geht alles wie bisher (ohne Freischaltung, ohne Liste der Anmeldungen, ohne Archiv). Die neuen Sätze gelten, sobald der Server auf dem Stand vom 16.11.2026 läuft. Nach einem Passwortwechsel oder „Alle anderen abmelden“ enden am Server auch die Meldungs-Abos der anderen Geräte.
+
+Geprüft: alle 294 Tests am PC (27 neu). Im Vorschau-Browser gegen einen Test-Server (16.11.): Karte lädt mit Prüfsumme; Registrieren → „Konto wartet“, bleibt angemeldet, „Meine Anmeldungen“ zeigt dieses Gerät; gesperrte Ansichten zeigen den gelben Satz mit nur einem Abruf; nach der Freigabe „Pro bis …“; Text bei Konto löschen; Handybreite 375 px; keine Skript-Fehler. Nicht geprüft: echtes Handy, echter Server, Stand-Seite mit „Master neu koppeln“ und Archiv-Stand im Browser (nur in den Tests), Meldungen mit einem echten Push-Dienst, Bluetooth-Abholung.
+
 ## Version 1.6.0 · 15.11.2026 · Karte mit allen Feldern und Farben, Waage hinzufügen
 Geänderte Dateien: ertrag.js, anpassen.js, stockwaage.js, app.js, style.css, sw.js. Stand vor der Änderung: Ordner sicherung-1.5.0 (in Imkerei-sicherungen).
 

@@ -63,7 +63,7 @@ const wtStandort = sid => db.standorte.find(o => o.id === sid);
 // „24.6.–12.7.“, im selben Monat „12.–20.5.“, ohne Ende „seit 24.6.“
 function wtZeitraum(von, bis) {
   if (!bis) return 'seit ' + satTag(von);
-  return von.slice(0, 7) === bis.slice(0, 7) ? `${+von.slice(8, 10)}.–${satTag(bis)}` : `${satTag(von)}–${satTag(bis)}`;
+  return String(von).slice(0, 7) === String(bis).slice(0, 7) ? `${+String(von).slice(8, 10)}.–${satTag(bis)}` : `${satTag(von)}–${satTag(bis)}`;
 }
 // Gruppe aus dem Grund des Servers: „Raps bis 10.6.“ / „Sonnenblume blüht“ → „Raps“ / „Sonnenblume“
 const wtGruppe = grund => (grund || '').replace(/^teilweise\s+/, '').replace(/\s+(bis\s.*|blüht.*)$/, '').trim() || 'Blüte';
@@ -94,8 +94,8 @@ function wtAmpelHtml(a) {
 // Blüte, Wiese, kein Wald nur klein ohne Knöpfe
 function wtPhaseHtml(p, sid) {
   if (!wtWald(p)) return `<li class="leise klein-t">${esc(wtPhaseText(p))}</li>`;
-  const knopf = (antwort, aktiv) => `<button class="klein${aktiv ? ' haupt' : ''}" onclick="wtAntwort('${esc(sid)}',${+p.id},'${antwort}')">${WT_ANTWORT[antwort]}</button>`;
-  const ernte = sorte => `<button class="klein" onclick="wtErnte('${esc(sid)}',${+p.id},'${sorte}')">In Ernte übernehmen</button>`;
+  const knopf = (antwort, aktiv) => `<button class="klein${aktiv ? ' haupt' : ''}" onclick="wtAntwort(${jsText(sid)},${+p.id},${jsText(antwort)})">${WT_ANTWORT[antwort]}</button>`;
+  const ernte = sorte => `<button class="klein" onclick="wtErnte(${jsText(sid)},${+p.id},${jsText(sorte)})">In Ernte übernehmen</button>`;
   const grund = p.zuordnung_grund || (p.zuordnung === 'wald_ungeprueft' ? 'Wald (ungeprüft – keine Satellitenwerte)' : '');
   const deine = (a, t) => a ? `<div class="leise klein-t">Deine Antwort: ${WT_ANTWORT[a] || esc(a)}${t ? ' – ' + esc(t) : ''}</div>` : '';
   const mel = !p.melezitose_tag ? '' : `<div style="margin-top:6px">Zementhonig-Verdacht seit ${satTag(p.melezitose_tag)}${p.melezitose_kg != null ? ` (${zahl(p.melezitose_kg, 1)} kg)` : ''} – jetzt schleudern prüfen
@@ -193,7 +193,7 @@ async function wtErnteMelden(sid, id, kg) {
     const j = await swAbruf(`/api/app/standplatz/${encodeURIComponent(sid)}/waldtracht/ernte`, { method: 'POST', body: JSON.stringify({ phase_id: id, kg }) });
     wtPhaseMerken(sid, id, { ernte_kg: j.ernte_kg ?? kg });
     wtNeuZeigen(sid);
-  } catch (e) { alert(e.fehler === 'freigabe' || e.status === 403 ? WT_ERTRAG_FREIGABE : e.message); }   // 403 ohne Freigabe „Ertragsdaten“ – am Feld erkannt
+  } catch (e) { alert(e.fehler === 'freigabe' || (e.status === 403 && e.fehler !== 'freischaltung') ? WT_ERTRAG_FREIGABE : e.message); }   // 403 ohne Freigabe „Ertragsdaten“ – am Feld erkannt; Konto wartet: dessen Satz
 }
 
 // ---------- Beobachtungen am Baum (Spec 6.3) ----------
@@ -216,7 +216,7 @@ function wtBeobachtungKnopf(s) {
   if (!hatKoord(s) || !satAktiv() || satStufeFehlt()) return '';
   const nadel = wtNadel(s);
   if (nadel != null && nadel < WT_NADEL_MIN) return '';
-  return `<button class="klein" title="Läuse, Ameisen, Honigtau am Baum eintragen" onclick="wtBeobachtung('${esc(s.id)}')">🌲 Beobachtung</button>`;
+  return `<button class="klein" title="Läuse, Ameisen, Honigtau am Baum eintragen" onclick="wtBeobachtung(${jsText(s.id)})">🌲 Beobachtung</button>`;
 }
 function wtBeobachtung(sid) {
   const s = wtStandort(sid);

@@ -29,6 +29,35 @@ const SW_BLE = { dienst: '5f6d0001-5a3c-4b8e-9c1a-7c2d3e4f5a6b', info: '5f6d0002
 const swKonto = () => { try { return JSON.parse(localStorage.getItem(SW_KONTO)) || {}; } catch { return {}; } };
 const swKontoSetzen = k => localStorage.setItem(SW_KONTO, JSON.stringify(k));
 
+// Wert sicher in ein onclick="…" (oder anderes on…-Attribut) setzen: als JS-Zeichenkette in '…', alles außer Buchstaben, Ziffern
+// und „ .:/_-“ als \uXXXX. Dann bleibt nichts, was das Attribut (" & < >) oder die Zeichenkette (' \ Zeilenumbruch) beenden kann.
+// esc() reicht dort nicht: der Browser macht aus &#39; vor dem Ausführen wieder ein '. Zahlen statt dessen mit Number() (F-37).
+function jsText(w) { return `'${String(w ?? '').replace(/[^\w .:\/-]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'))}'`; }
+// Zustand des Kontos am Server: aktiv, wartet (auf die Freischaltung durch den Betreiber) oder loeschung. Älterer Server ohne Feld: aktiv.
+function swZustand() { return swKonto().konto?.zustand || 'aktiv'; }
+function swZustandMerken(zustand) { const k = swKonto(); if (k.token && k.konto?.zustand !== zustand) swKontoSetzen({ ...k, konto: { ...(k.konto || {}), zustand } }); }
+// Unix-Sekunden → 15.12.2026
+const swTag = unix => Number(unix) > 0 ? new Date(Number(unix) * 1000).toLocaleDateString('de-AT', { day: '2-digit', month: '2-digit', year: 'numeric' }) : '';
+const swWartenText = s => { const m = Math.max(1, Math.ceil(Number(s) / 60)); return `Zu viele Versuche – bitte in ${m} ${m === 1 ? 'Minute' : 'Minuten'} wieder.`; };
+// Sätze für Kurzwörter des Servers, falls er keinen eigenen Satz (text) mitschickt
+const SW_FEHLER_TEXT = {
+  freischaltung: 'Dein Konto wartet auf die Freischaltung durch den Betreiber.',
+  archiv: 'Dieser Stand ist ein Archiv – nur zum Ansehen.',
+  passwort: 'Passwort falsch.',
+  schon_gekoppelt: 'Diese Waage ist schon an einem Stand gekoppelt – für einen neuen Master am Stand „Master neu koppeln“ nehmen.',
+  grenze: 'Eine Grenze am Server ist erreicht – bitte später noch einmal oder den Betreiber fragen.',
+  platz: 'Am Server ist gerade kein Platz mehr frei – bitte später noch einmal.',
+  zurueckstufen: 'Eine ältere Firmware kann nur der Betreiber einspielen.',
+};
+// Diese Antworten sind kein Fehler der Eingabe: ruhiger gelber Hinweis statt roter Zeile, angemeldet bleiben
+const SW_RUHIG = ['freischaltung', 'loeschung', 'warten', 'archiv'];
+function swFehlerText(status, j) {
+  if (typeof j.text === 'string' && j.text) return j.text;
+  if (j.fehler === 'warten' && Number(j.warten_s) > 0) return swWartenText(j.warten_s);
+  if (typeof j.fehler === 'string' && Object.hasOwn(SW_FEHLER_TEXT, j.fehler)) return SW_FEHLER_TEXT[j.fehler];
+  return j.fehler || `Server antwortet ${status}`;
+}
+
 async function swAbruf(pfad, opt = {}) {
   const k = swKonto(), h = { 'Content-Type': 'application/json', ...(opt.kopf || {}) };
   if (k.token) h.Authorization = 'Bearer ' + k.token;
@@ -45,8 +74,13 @@ async function swAbruf(pfad, opt = {}) {
     throw Object.assign(new Error('Diese Funktion braucht die Stufe ' + stufeName(j.noetig) + '.'), { stufe: j.noetig });
   }
   if (r.status === 402 && j.fehler === 'lizenz') throw Object.assign(new Error(j.text || 'Eigener Server: noch in der Einrichtung.'), { stufe: 'lizenz' });
+  // 403 freischaltung: Konto wartet auf den Betreiber – merken (Konto-Seite zeigt es), nicht abmelden
+  if (r.status === 403 && j.fehler === 'freischaltung') swZustandMerken('wartet');
+  // Server hat die Sitzung beendet (z. B. 5-mal falsches Passwort beim Neu-Koppeln) → hier auch abmelden
+  if (j.abgemeldet === true) swKontoSetzen({ server: k.server, benutzer: k.benutzer });
   // status und fehler mitgeben: Aufrufer erkennen Fälle am Feld (z. B. 403 fehler „freigabe“ mit Satz in text), nicht am Text
-  if (!r.ok || !j.ok) throw Object.assign(new Error(j.text || j.fehler || `Server antwortet ${r.status}`), { status: r.status, fehler: j.fehler ?? null });
+  if (!r.ok || !j.ok) throw Object.assign(new Error(swFehlerText(r.status, j)), { status: r.status, fehler: j.fehler ?? null,
+    warten_s: Number(j.warten_s) > 0 ? Number(j.warten_s) : null, loeschung_am: Number(j.loeschung_am) > 0 ? Number(j.loeschung_am) : null });
   return j;
 }
 
@@ -58,9 +92,12 @@ function swAlle(ms, fn) {
 }
 const swVor = ms => { if (!ms) return 'nie'; const m = Math.round((Date.now() - ms) / 6e4); return m < 1 ? 'gerade eben' : m < 60 ? `vor ${m} min` : m < 1440 ? `vor ${Math.round(m / 60)} h` : `vor ${Math.round(m / 1440)} Tagen`; };
 const swName = s => esc(s.name || 'Stand ' + s.stand);
-const swZurueck = (wohin = 'liste') => `<button onclick="swAnsicht='${wohin}';swStaende=null;render()">← Zurück</button>`;
+const swZurueck = (wohin = 'liste') => `<button onclick="swAnsicht=${jsText(wohin)};swStaende=null;render()">← Zurück</button>`;
 const swDatum = unix => new Date(unix * 1000).toISOString();
 const swVolkVon = (stand, nr) => db.voelker.find(v => v.waage?.stand === stand && v.waage?.nr === nr);
+// Archiv-Stand (Server ab Aufgabe 4): alte Daten nach einem Besitzerwechsel, ohne Gerät, nur zum Ansehen. Älterer Server ohne Feld: kein Archiv.
+function swNurLesen(stand) { return !!(swStaende || []).find(x => x.stand === stand)?.archiv; }
+const swArchivText = s => `Archiv – nur zum Ansehen${swTag(s.archiv_bis) ? ' · Messwerte bis ' + swTag(s.archiv_bis) : ''}`;
 
 // ---------- Seite ----------
 function zeigeStockwaage() {
@@ -88,12 +125,13 @@ function zeigeStockwaage() {
       <button onclick="swSeite('konto')">👤 Konto &amp; Stufe</button>${k.konto?.rolle === 'betreiber' ? `<button onclick="swSeite('betrieb')">🛠 Betrieb</button>` : ''}`) +
     swAblaufLeiste() + swFehlerZeile() +
     (swStaende == null ? '<p class="leise">Lade …</p>' : swStaende.length === 0
-      ? '<div class="karte">Noch keine Waage eingerichtet. Mit „＋ Waage einrichten“ beginnen – oder eine fertig eingerichtete Waage mit „📷 Waage hinzufügen“ (Etikett scannen) übernehmen.</div>'
-      : `<div class="raster">${swStaende.map(s => `<div class="karte" style="cursor:pointer" onclick="${stand ? `swStandOeffnen('${s.stand}')` : swHinweisAufruf('waage', 'Stand mit Gewicht, Ereignissen, Videos und Befehlen')}"><h4>${swName(s)}${stand ? '' : ' ' + swSchlossMarke('waage')}</h4>
+      ? (swSchloss === 'freischaltung' ? '' : '<div class="karte">Noch keine Waage eingerichtet. Mit „＋ Waage einrichten“ beginnen – oder eine fertig eingerichtete Waage mit „📷 Waage hinzufügen“ (Etikett scannen) übernehmen.</div>')
+      : `<div class="raster">${swStaende.map(s => `<div class="karte" style="cursor:pointer" onclick="${stand ? `swStandOeffnen(${jsText(s.stand)})` : swHinweisAufruf('waage', 'Stand mit Gewicht, Ereignissen, Videos und Befehlen')}"><h4>${swName(s)}${s.archiv ? ' ' + marke('Archiv') : ''}${stand ? '' : ' ' + swSchlossMarke('waage')}</h4>
           <div class="klein-t leise">Stand ${esc(s.stand)}${s.firmware ? ' · Firmware ' + esc(s.firmware) : ''}</div>
-          ${s.hinweis ? `<div class="klein-t" style="margin-top:4px">📝 ${esc(s.hinweis)}</div>` : ''}${s.ohne_master ? `<div class="klein-t rot-t" style="margin-top:4px">⚠ ${SW_OHNE_MASTER}</div>` : ''}
-          <div style="margin-top:6px">Funk: <b>${swVor(s.letzter_funk)}</b> · hochgeladen: <b>${swVor(s.letzter_upload)}</b></div>
-          <div class="klein-t">${zahl(s.messungen)} Messwerte von ${s.voelker} ${s.voelker === 1 ? 'Volk' : 'Völkern'}${s.letzte_messung ? ' · jüngster ' + fmtD(swDatum(s.letzte_messung).slice(0, 10)) : ''}</div>
+          ${s.archiv ? `<div class="klein-t leise" style="margin-top:4px">${swArchivText(s)}</div>` : ''}
+          ${s.hinweis ? `<div class="klein-t" style="margin-top:4px">📝 ${esc(s.hinweis)}</div>` : ''}${s.ohne_master && !s.archiv ? `<div class="klein-t rot-t" style="margin-top:4px">⚠ ${SW_OHNE_MASTER}</div>` : ''}
+          ${s.archiv ? '' : `<div style="margin-top:6px">Funk: <b>${swVor(s.letzter_funk)}</b> · hochgeladen: <b>${swVor(s.letzter_upload)}</b></div>`}
+          <div class="klein-t">${zahl(s.messungen)} Messwerte von ${esc(s.voelker)} ${s.voelker === 1 ? 'Volk' : 'Völkern'}${s.letzte_messung ? ' · jüngster ' + fmtD(swDatum(s.letzte_messung).slice(0, 10)) : ''}</div>
         </div>`).join('')}</div>`) +
     `<p class="leise klein-t" style="margin-top:16px">Server: ${esc(k.server)}${k.konto ? ' · angemeldet als ' + esc(k.konto.benutzer) : ''} · <a href="#" onclick="swAbmelden();return false">abmelden</a>
       · <a href="${esc(k.server)}/markieren" target="_blank" rel="noopener">Varroa-Bilder markieren</a></p>`;
@@ -101,14 +139,15 @@ function zeigeStockwaage() {
 }
 async function swLaden() {
   try {
-    if (!swKonto().konto || !stufeFrisch()) {                       // Konto (Anmeldung aus 1.1) und Stufe höchstens stündlich neu
+    // Konto (Anmeldung aus 1.1) und Stufe höchstens stündlich neu; solange das Konto wartet, jedes Mal (Freischaltung gleich sehen)
+    if (!swKonto().konto || !stufeFrisch() || swZustand() === 'wartet') {
       const j = await swAbruf('/api/app/ich');
       swKontoSetzen({ ...swKonto(), konto: j.konto || swKonto().konto }); stufeMerken(j.stufe, j.lizenz);
     }
     swStaende = swBleMerken((await swAbruf('/api/app/staende')).staende); swFehler = ''; swSchloss = null;
     swErntePruefen(swStaende);                                      // Trachtende → Aufgabe „Ernte prüfen“ (einmal je Stand und Trachtende)
   }
-  catch (e) { swStaende = swStaende || []; swFehler = e.message; swSchloss = e.stufe || null; }
+  catch (e) { swStaende = swStaende || []; swFehlerVon(e); }
   if (ansicht === 'stockwaage') render();
 }
 
@@ -248,7 +287,10 @@ async function swHolenSenden(daten) {
     if (j.art === 'geholt') {                                        // Waage mit Nachweis → evtl. Max-Jahr: Stufe gleich neu, nicht erst in 1 h
       try { const i = await swAbruf('/api/app/ich'); stufeMerken(i.stufe, i.lizenz); } catch { /* bleibt bis zum nächsten Auffrischen */ }
     }
-  } catch (e) { erg = { art: null, stand: null, erfolg: false, text: SW_HOLEN_TEXT[e.status] || e.message }; }
+  } catch (e) {                                                      // Freischaltung, Warten …: der Satz des Servers, ruhig
+    const ruhig = SW_RUHIG.includes(e.fehler);
+    erg = { art: null, stand: null, erfolg: false, ruhig, text: (ruhig ? '' : SW_HOLEN_TEXT[e.status]) || e.message };
+  }
   h.laeuft = false; h.ergebnis = erg;
   if (erg.erfolg) { h.nummer = ''; h.nachweis = ''; }
   if (swHolen === h && ansicht === 'stockwaage') render();
@@ -260,10 +302,10 @@ function swHolenSeite() {
   if (h.modus === 'kamera' && !h.strom && !h.startet) h.modus = kamera ? 'wahl' : 'tippen';
   const st = e?.stand ? (swStaende || []).find(x => x.stand === e.stand) || { stand: e.stand } : null;
   const ergebnis = !e ? '' : `<div class="karte" style="max-width:520px;margin-bottom:12px">
-      <p ${e.erfolg ? 'style="color:var(--gruen)"' : e.art ? '' : 'class="rot-t"'}><b>${e.erfolg ? '✓ ' : ''}${esc(e.text)}</b></p>
+      <p ${e.erfolg ? 'style="color:var(--gruen)"' : e.art || e.ruhig ? '' : 'class="rot-t"'}><b>${e.erfolg ? '✓ ' : ''}${esc(e.text)}</b></p>
       ${st ? `<p><b>${swName(st)}</b> <span class="leise klein-t">Stand ${esc(st.stand)}</span></p>${st.hinweis ? `<p class="klein-t">📝 ${esc(st.hinweis)}</p>` : ''}
         ${st.ohne_master ? `<p class="klein-t rot-t">⚠ ${SW_OHNE_MASTER}</p>` : ''}` : ''}
-      ${e.erfolg ? `<div class="zeile"><button class="haupt" onclick="swHolenZumStand('${esc(e.stand)}')">Zum Stand</button>
+      ${e.erfolg ? `<div class="zeile"><button class="haupt" onclick="swHolenZumStand(${jsText(e.stand)})">Zum Stand</button>
         <button onclick="swHolenStart()">Noch eine Waage hinzufügen</button></div>` : ''}</div>
     ${e.art === 'geholt' ? swVolkFrage(e.stand) : ''}`;
   const hinweis = h.hinweis ? `<p class="rot-t klein-t">${esc(h.hinweis)}</p>` : '';
@@ -295,12 +337,12 @@ function swHolenSeite() {
 // (db.einstellungen.swVolkGefragt[stand], gemerkt bei Antwort oder „Später“). Ohne aktive Völker in der App keine Frage.
 function swVolkFrage(stand) {
   const aktiv = db.voelker.filter(v => v.status !== 'aufgelöst');
-  if (!stand || db.einstellungen.swVolkGefragt?.[stand] || swVolkVon(stand, 1) || !aktiv.length) return '';
+  if (!stand || swNurLesen(stand) || db.einstellungen.swVolkGefragt?.[stand] || swVolkVon(stand, 1) || !aktiv.length) return '';
   return `<div class="karte" style="max-width:520px;margin:12px 0"><h4>Welches Volk steht auf dieser Waage?</h4>
     <div class="klein-t leise">Waage Nr. 1 (Master) dieses Stands. Weitere Waagen ordnest du am Stand unter „Völker“ zu.</div>
-    <div class="zeile" style="margin-top:8px"><select onchange="swVolkAntwort('${esc(stand)}',this.value)"><option value="">– Volk wählen –</option>${aktiv
+    <div class="zeile" style="margin-top:8px"><select onchange="swVolkAntwort(${jsText(stand)},this.value)"><option value="">– Volk wählen –</option>${aktiv
       .map(v => `<option value="${esc(v.id)}">${esc(v.name)}</option>`).join('')}</select>
-      <button onclick="swVolkSpaeter('${esc(stand)}')">Später</button></div></div>`;
+      <button onclick="swVolkSpaeter(${jsText(stand)})">Später</button></div></div>`;
 }
 const swVolkMerken = stand => { (db.einstellungen.swVolkGefragt ||= {})[stand] = true; };
 function swVolkAntwort(stand, volkId) { if (!volkId) return; swVolkMerken(stand); swZuordnen(stand, 1, volkId); }
@@ -353,8 +395,15 @@ async function swAnmelden() {
   swKontoSetzen({ server, benutzer });
   try {
     const j = await swAbruf('/api/anmelden', { method: 'POST', body: JSON.stringify({ benutzer: benutzer || null, passwort: pw }) });
-    swKontoSetzen({ server, benutzer, token: j.token, konto: j.konto }); swReg = null; swFehler = ''; swSchloss = null; swStaende = null; swAnsicht = 'liste';
-  } catch (e) { swFehlerVon(e); }
+    swKontoSetzen({ server, benutzer, token: j.token, konto: j.konto }); swReg = null; swFehler = ''; swSchloss = null; swStaende = null;
+    swAnsicht = swZustand() === 'wartet' ? 'konto' : 'liste';       // wartet auf die Freischaltung: gleich der Satz auf Konto & Stufe
+    swPushHinweis = ''; swPushAnmelden().catch(() => {});            // vorhandenes Browser-Abo an die neue Anmeldung hängen (einmal)
+  } catch (e) {
+    swFehlerVon(e);
+    // gebremst (429 warten): Minuten selbst aus warten_s; Konto in der Löschfrist (403 loeschung): Datum aus loeschung_am
+    if (e.fehler === 'warten' && e.warten_s) swFehler = swWartenText(e.warten_s);
+    if (e.fehler === 'loeschung' && e.loeschung_am) swFehler = `Dieses Konto wird am ${swTag(e.loeschung_am)} gelöscht. Der Betreiber kann es zurückholen.`;
+  }
   render();
 }
 // Selbst registrieren (Server-Adresse aus dem Anmelde-Feld): Konto mit Probezeit, danach gleich angemeldet
@@ -371,10 +420,13 @@ async function swRegistrieren() {
   swKontoSetzen({ server, benutzer });                               // ohne Token: die Anfrage geht ohne Anmeldung
   try {
     const j = await swAbruf('/api/registrieren', { method: 'POST', body: JSON.stringify({ benutzer, email, passwort: pw, nutzung: true, datenschutz: true }) });
-    swKontoSetzen({ server, benutzer, token: j.token, konto: j.konto });
+    // neuer Server: Konto wartet auf die Freischaltung durch den Betreiber (wartet:true bzw. konto.zustand)
+    const wartet = j.wartet === true || j.konto?.zustand === 'wartet';
+    swKontoSetzen({ server, benutzer, token: j.token, konto: wartet ? { ...(j.konto || {}), zustand: 'wartet' } : j.konto });
     // Stufe samt Lizenz (eigener Server) gleich aus ich – die Registrier-Antwort kennt keine Lizenz; geht das nicht, ihre Stufe
-    try { const i = await swAbruf('/api/app/ich'); stufeMerken(i.stufe, i.lizenz); } catch { stufeMerken(j.stufe); }
-    swReg = null; swFehler = ''; swSchloss = null; swStaende = null; swAnsicht = 'liste';
+    try { const i = await swAbruf('/api/app/ich'); stufeMerken(i.stufe, i.lizenz); if (i.konto) swKontoSetzen({ ...swKonto(), konto: i.konto }); } catch { stufeMerken(j.stufe); }
+    swReg = null; swFehler = ''; swSchloss = null; swStaende = null; swAnsicht = swZustand() === 'wartet' ? 'konto' : 'liste';
+    swPushHinweis = ''; swPushAnmelden().catch(() => {});            // Browser-Abo eines früheren Kontos an diesem Handy → push_fremd → neu
   } catch (e) { swFehlerVon(e); }
   render();
 }
@@ -398,35 +450,70 @@ function swEinrichtenStart() {
   swEin = { schritt: 1, name: db.standorte.length === 1 ? db.standorte[0].name : '', code: null, ablauf: 0, start: Date.now() };
   swAnsicht = 'einrichten'; render();
 }
+// Master neu koppeln (Server ab Aufgabe 4): ein bestehender eigener Stand bekommt einen Kopplungscode nur mit dem Passwort des Kontos.
+// Danach derselbe Ablauf wie beim Einrichten (Code am Master eintragen, die App wartet). Das Passwort bleibt nur im Eingabefeld,
+// geht einmal an den Server und wird gleich danach geleert – nie in localStorage, nie in db, nie in swEin.
+function swNeuKoppelnStart(stand) {
+  const s = (swStaende || []).find(x => x.stand === stand);
+  if (!s || s.archiv) return;
+  swEin = { schritt: 1, neu: stand, name: s.name || '', code: null, ablauf: 0, start: Date.now() };
+  swAnsicht = 'einrichten'; swFehler = ''; swSchloss = null; swStopp(); render();
+}
 async function swCodeHolen() {
-  swEin.name = $('#sw-name').value.trim();
+  const e = swEin;
+  let body;
+  if (e.neu) {
+    const feld = $('#sw-nk-pw');
+    let pw = feld?.value || '';
+    if (feld) feld.value = '';
+    if (!pw) { swFehler = 'Bitte dein Passwort eingeben.'; swSchloss = null; return render(); }
+    body = JSON.stringify({ name: e.name, neu_koppeln: e.neu, passwort: pw });
+    pw = '';
+  } else {
+    e.name = $('#sw-name').value.trim();
+    body = JSON.stringify({ name: e.name });
+  }
   try {
-    const j = await swAbruf('/api/app/kopplungscode', { method: 'POST', body: JSON.stringify({ name: swEin.name }) });
-    Object.assign(swEin, { code: j.code, ablauf: j.ablauf, schritt: 2, start: Date.now() }); swFehler = ''; swSchloss = null;
-  } catch (e) { swFehlerVon(e); }
+    const j = await swAbruf('/api/app/kopplungscode', { method: 'POST', body });
+    Object.assign(e, { code: String(j.code ?? ''), ablauf: Number(j.ablauf) || 0, schritt: 2, start: Date.now() }); swFehler = ''; swSchloss = null;
+  } catch (err) { swFehlerVon(err); }
+  body = null;
   render();
 }
+// Fehlerzeile der Einrichten-, Verbinden-, Kalibrier- und Volk-Seite: ruhige Antworten (Freischaltung, Archiv, Warten) gelb, sonst rot
+const swFehlerKurz = () => !swFehler ? '' : ['freischaltung', 'hinweis', 'lizenz'].includes(swSchloss)
+  ? `<ul class="hinweise"><li>${esc(swFehler)}</li></ul>` : `<p class="rot-t">${esc(swFehler)}</p>`;
 function swEinrichtenSeite() {
-  const e = swEin, zurueck = swZurueck();
+  const e = swEin, neu = e.neu, titel = neu ? 'Master neu koppeln' : 'Waage einrichten';
+  const zurueck = neu ? `<button onclick="swStandOeffnen(${jsText(neu)})">← Zurück</button>` : swZurueck();
   if (e.schritt === 1) {
     swStopp();
-    main().innerHTML = kopf('Waage einrichten', zurueck) + `<div class="karte" style="max-width:520px">
+    main().innerHTML = kopf(titel, zurueck) + (neu ? `<div class="karte" style="max-width:520px">
+      <h4>1 · Mit deinem Passwort bestätigen</h4>
+      <p><b>${esc(e.name || 'Stand ' + neu)}</b> <span class="leise klein-t">Stand ${esc(neu)}</span></p>
+      <p class="klein-t">Für einen neuen oder getauschten Master an diesem Stand. Messwerte, Völker und Zuordnungen bleiben.
+        Der bisherige Master kann danach nicht mehr hochladen; die Kameras bekommen über den Master neue Schlüssel.</p>
+      <label>Dein Passwort<input id="sw-nk-pw" type="password" autocomplete="current-password"></label>
+      <div class="klein-t leise">Das Passwort geht nur an den Server und wird am Handy nicht gespeichert.</div>
+      ${swFehlerKurz()}
+      <button class="haupt" style="margin-top:10px" onclick="swCodeHolen()">Kopplungscode holen</button></div>`
+      : `<div class="karte" style="max-width:520px">
       <h4>1 · Name für die Waage bzw. den Stand</h4>
       <label>Name<input id="sw-name" value="${esc(e.name)}" placeholder="z. B. Stand Hausgarten" list="sw-orte"></label>
       <datalist id="sw-orte">${db.standorte.map(s => `<option value="${esc(s.name)}">`).join('')}</datalist>
-      ${swFehler ? `<p class="rot-t">${esc(swFehler)}</p>` : ''}
-      <button class="haupt" style="margin-top:10px" onclick="swCodeHolen()">Kopplungscode holen</button></div>`;
+      ${swFehlerKurz()}
+      <button class="haupt" style="margin-top:10px" onclick="swCodeHolen()">Kopplungscode holen</button></div>`);
     return;
   }
   const rest = Math.max(0, Math.round((e.ablauf - Date.now()) / 6e4));
-  main().innerHTML = kopf('Waage einrichten', zurueck) + (e.schritt === 3
-    ? `<div class="karte" style="max-width:520px"><h4>✓ Waage verbunden</h4><p><b>${swName(e.stand)}</b> (Stand ${esc(e.stand.stand)}) ist mit dem Server gekoppelt.</p>
+  main().innerHTML = kopf(titel, zurueck) + (e.schritt === 3
+    ? `<div class="karte" style="max-width:520px"><h4>✓ ${neu ? 'Master neu gekoppelt' : 'Waage verbunden'}</h4><p><b>${swName(e.stand)}</b> (Stand ${esc(e.stand.stand)}) ist mit dem Server ${neu ? 'neu ' : ''}gekoppelt.</p>
         <p class="klein-t leise">Ab jetzt lädt der Master die Messwerte selbst hoch, sobald dein Handy-Hotspot in der Nähe ist.
         Unter dem Stand die Waagen-Nummern deinen Völkern zuordnen.</p>
-        <button class="haupt" onclick="swStandOeffnen('${e.stand.stand}')">Zum Stand</button></div>`
+        <button class="haupt" onclick="swStandOeffnen(${jsText(e.stand.stand)})">Zum Stand</button></div>`
     : `<div class="karte" style="max-width:520px">
       <h4>2 · Kopplungscode</h4>
-      <div style="font-size:40px;font-weight:700;letter-spacing:6px;text-align:center;margin:8px 0">${e.code.slice(0, 3)} ${e.code.slice(3)}</div>
+      <div style="font-size:40px;font-weight:700;letter-spacing:6px;text-align:center;margin:8px 0">${esc(e.code.slice(0, 3))} ${esc(e.code.slice(3))}</div>
       <div class="klein-t leise" style="text-align:center">gilt noch ${rest} min, nur einmal</div>
       <h4 style="margin-top:16px">3 · Am Master</h4>
       <ol class="klein-t" style="padding-left:20px;line-height:1.6">
@@ -439,6 +526,8 @@ function swEinrichtenSeite() {
           Android: Hotspot-Band <b>2,4 GHz</b>.</span></li>
         <li>Zurück in diese App – sie meldet sich, sobald die Waage verbunden ist (1–3 min).</li>
       </ol>
+      ${neu ? '' : `<p class="klein-t leise">Gehört die Waage schon zu einem deiner Stände (z. B. Master getauscht oder zurückgesetzt), meldet sie
+        „schon gekoppelt“ – dann am Stand „🔗 Master neu koppeln“ nehmen.</p>`}
       <h4 style="margin-top:16px">Weitere Waagen (Slaves)</h4>
       <ol class="klein-t" style="padding-left:20px;line-height:1.6">
         <li>Am Slave <b>Taster 6 Sekunden</b> → WLAN <b>„Stockwaage-Einrichtung“</b> → <b>Slave</b> wählen.</li>
@@ -446,14 +535,16 @@ function swEinrichtenSeite() {
         <li>Hier unter dem Stand die neue Waagen-Nummer dem Volk zuordnen.</li>
       </ol>
       <p class="klein-t">⏳ Warte auf die Waage … <span class="leise">(prüft alle 10 s)</span></p>
-      ${swFehler ? `<p class="rot-t">${esc(swFehler)}</p>` : ''}</div>`);
+      ${swFehlerKurz()}</div>`);
   if (e.schritt === 2 && !swTimer) swAlle(10000, swEinrichtenPruefen);
 }
 async function swEinrichtenPruefen() {
   try {
-    const st = swBleMerken((await swAbruf('/api/app/staende')).staende);
-    // neu gekoppelt: Gerät, das seit dem Code-Holen angelegt bzw. neu gekoppelt wurde
-    const neu = st.find(s => s.angelegt >= swEin.start - 1000 && (s.name || '') === swEin.name)
+    const st = swBleMerken((await swAbruf('/api/app/staende')).staende).filter(s => !s.archiv);   // ein Archiv hat kein Gerät
+    // neu gekoppelt: Gerät, das seit dem Code-Holen angelegt bzw. neu gekoppelt wurde; beim Neu-Koppeln nur dieser Stand
+    const neu = swEin.neu
+      ? ((await swAbruf(`/api/app/stand/${swEin.neu}/neu?seit=${swEin.start}`)).gekoppelt >= swEin.start ? st.find(s => s.stand === swEin.neu) || { stand: swEin.neu } : null)
+      : st.find(s => s.angelegt >= swEin.start - 1000 && (s.name || '') === swEin.name)
       || (await Promise.all(st.map(async s => ({ s, n: await swAbruf(`/api/app/stand/${s.stand}/neu?seit=${swEin.start}`) }))))
         .find(x => x.n.gekoppelt >= swEin.start)?.s;
     swFehler = ''; swSchloss = null;
@@ -466,19 +557,20 @@ async function swEinrichtenPruefen() {
 // ---------- Stand verbinden (Handy-Hotspot oder Bluetooth) ----------
 async function swVerbindenStart(stand) {
   if (!swStaende) try { swStaende = swBleMerken((await swAbruf('/api/app/staende')).staende); } catch (e) { swFehlerVon(e); return render(); }
-  if (!swStaende.length) { swFehler = 'Noch keine Waage eingerichtet.'; swSchloss = null; return render(); }
-  swVerb = { stand: stand || (swStaende.length === 1 ? swStaende[0].stand : null), start: Date.now(), uploads: 0, neu: 0, zuletzt: null, ble: '' };
+  const echt = swStaende.filter(s => !s.archiv);                    // ein Archiv-Stand hat kein Gerät mehr
+  if (!echt.length) { swFehler = 'Noch keine Waage eingerichtet.'; swSchloss = null; return render(); }
+  swVerb = { stand: stand || (echt.length === 1 ? echt[0].stand : null), start: Date.now(), uploads: 0, neu: 0, zuletzt: null, ble: '' };
   swAnsicht = 'verbinden'; render();
 }
 function swVerbindenSeite() {
-  const v = swVerb, s = swStaende.find(x => x.stand === v.stand);
+  const v = swVerb, echt = swStaende.filter(x => !x.archiv), s = echt.find(x => x.stand === v.stand);
   if (!s) {
     swStopp();
     main().innerHTML = kopf('Stand verbinden', swZurueck()) + `<div class="karte" style="max-width:520px"><h4>Welcher Stand?</h4>
-      ${swStaende.map(x => `<button style="display:block;width:100%;margin-top:8px" onclick="swVerb.stand='${x.stand}';swVerb.start=Date.now();render()">${swName(x)}</button>`).join('')}</div>`;
+      ${echt.map(x => `<button style="display:block;width:100%;margin-top:8px" onclick="swVerb.stand=${jsText(x.stand)};swVerb.start=Date.now();render()">${swName(x)}</button>`).join('')}</div>`;
     return;
   }
-  const minuten = Math.round((Date.now() - v.start) / 6e4), bt = 'bluetooth' in navigator;
+  const minuten = Math.round((Date.now() - v.start) / 6e4), bt = typeof navigator !== 'undefined' && 'bluetooth' in navigator;
   main().innerHTML = kopf('Stand verbinden', swZurueck()) + `<div class="karte" style="max-width:520px">
       <h4>${swName(s)}</h4>
       <ol class="klein-t" style="padding-left:20px;line-height:1.6">
@@ -488,17 +580,17 @@ function swVerbindenSeite() {
       </ol>
       <div class="raster" style="margin-top:10px">
         <div class="karte kachel"><b>${zahl(v.neu)}</b>neue Messwerte</div>
-        <div class="karte kachel"><b>${v.uploads}</b>Pakete angekommen</div>
+        <div class="karte kachel"><b>${esc(v.uploads)}</b>Pakete angekommen</div>
       </div>
       <p class="klein-t" style="margin-top:10px">${v.zuletzt
         ? (Date.now() - v.zuletzt > 60000 ? `✓ <b>fertig</b> – letztes Paket ${swVor(v.zuletzt)}. Hotspot kann aus.` : `📶 Master lädt hoch … letztes Paket ${swVor(v.zuletzt)}`)
         : `⏳ Warte auf den Master … (seit ${minuten} min, prüft alle 10 s)`}</p>
       <p class="klein-t leise">Zuletzt vor diesem Besuch: ${swVor(s.letzter_upload)}</p>
-      ${swFehler ? `<p class="rot-t">${esc(swFehler)}</p>` : ''}</div>
+      ${swFehlerKurz()}</div>
     <div class="karte" style="max-width:520px;margin-top:12px"><h4>Kein Hotspot möglich? Über Bluetooth abholen</h4>
       <p class="klein-t leise">Findet der Master nach einem kurzen Tastendruck 1 min lang keinen Hotspot, wartet er 10 min auf Bluetooth.
       ${bt ? '' : 'Dieser Browser kann kein Bluetooth – am iPhone mit der App „Bluefy“ öffnen, am Android mit Chrome.'}</p>
-      <button ${bt ? '' : 'disabled'} onclick="swBluetooth('${s.stand}')">🔵 Über Bluetooth abholen</button>
+      <button ${bt ? '' : 'disabled'} onclick="swBluetooth(${jsText(s.stand)})">🔵 Über Bluetooth abholen</button>
       ${v.ble ? `<p class="klein-t" style="margin-top:8px">${esc(v.ble)}</p>` : ''}</div>`;
   if (!swTimer) swAlle(10000, swVerbindenPruefen);
 }
@@ -591,6 +683,8 @@ async function swBluetooth(stand) {
         if (stueck.length !== Number(laenge) || swCrc32(stueck).toString(16).padStart(8, '0').toUpperCase() !== crc.toUpperCase()) continue;   // nochmal
         if (!stueck.length) break;
         const j = await swAbruf(`/api/app/stand/${stand}/rohdaten?datei=${datei}&von=${pos}&crc=${crc}`, { method: 'POST', body: stueck, kopf: { 'Content-Type': 'text/csv' } });
+        // Server ab Aufgabe 4: quittung null = Stück leer oder schließt nicht an → nichts an die Waage schicken
+        if (j.quittung == null) throw new Error('Der Server hat dieses Stück nicht bestätigt – bitte über den Handy-Hotspot abgleichen (📶 Stand verbinden).');
         ok = null;
         await c.best.writeValue(new TextEncoder().encode(`${datei};${j.bis};${j.quittung}`));
         await warte(() => ok, 10000);
@@ -626,50 +720,57 @@ function swStandSeite() {
   const s = (swStaende || []).find(x => x.stand === swStandAktiv) || { stand: swStandAktiv };
   const d = swStandDaten, platz = db.standorte.find(o => o.waageStand === swStandAktiv);
   if (!d) { main().innerHTML = kopf(swName(s), swZurueck()) + '<p class="leise">Lade …</p>'; return; }
-  const b = d.bericht, w = d.wetter;
-  const optVolk = nr => `<select onchange="swZuordnen('${s.stand}',${nr},this.value)"><option value="">– Volk wählen –</option>${db.voelker.filter(v => v.status !== 'aufgelöst')
-    .map(v => `<option value="${v.id}" ${v.waage?.stand === s.stand && v.waage?.nr === nr ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select>`;
+  const b = d.bericht, w = d.wetter, nur = !!s.archiv, st = jsText(s.stand);   // Archiv: nur ansehen, keine Befehle, kein Koppeln
+  const optVolk = nr => nur ? esc(swVolkVon(s.stand, nr)?.name || '–')
+    : `<select onchange="swZuordnen(${st},${Number(nr)},this.value)"><option value="">– Volk wählen –</option>${db.voelker.filter(v => v.status !== 'aufgelöst')
+    .map(v => `<option value="${esc(v.id)}" ${v.waage?.stand === s.stand && v.waage?.nr === nr ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select>`;
   const offen = (d.befehle || []).filter(x => !x.erledigt);
   const abgelaufen = (d.befehle || []).filter(x => x.erledigt && (x.text || '').includes('abgelaufen'));
-  main().innerHTML = kopf(swName(s), `${swZurueck()}<button onclick="swVerbindenStart('${s.stand}')">📶 Verbinden</button>
+  main().innerHTML = kopf(swName(s), nur ? swZurueck() : `${swZurueck()}<button onclick="swVerbindenStart(${st})">📶 Verbinden</button>
       <button onclick="swBefehl('bearbeitung',0,120,'Stand 2 h in Bearbeitung')">🛠 Bearbeitung 2 h</button>
-      <button onclick="fuStart('${s.stand}')">🍯 Füttern</button><button onclick="swBefehlFragen()">⚙ Befehl</button>`) +
+      <button onclick="fuStart(${st})">🍯 Füttern</button><button onclick="swBefehlFragen()">⚙ Befehl</button>`) +
     swFehlerZeile() +                                                // 402 → Schloss statt roter Zeile, angemeldet bleiben
-    (s.ohne_master ? `<ul class="hinweise"><li>${SW_OHNE_MASTER}</li></ul>` : '') +
+    (nur ? `<ul class="hinweise"><li>${esc(swArchivText(s))}. Hier liegen die Messwerte und Ereignisse aus der Zeit vor dem Wechsel der Waage;
+      Befehle, Füttern und Koppeln gehen hier nicht.</li></ul>` : s.ohne_master ? `<ul class="hinweise"><li>${SW_OHNE_MASTER}</li></ul>` : '') +
     (s.hinweis ? `<p class="klein-t">📝 Notiz vom Betreiber: ${esc(s.hinweis)}</p>` : '') +
     swVolkFrage(s.stand) +                                           // vom Betreiber zugeordnet: einmal fragen, welches Volk auf Waage 1 steht
     `<div class="raster">
       <div class="karte kachel"><b>${b?.gesamt_kg != null ? zahl(b.gesamt_kg, 1) + ' kg' : '–'}</b>Stand gesamt${b ? ' · ' + swVor(b.zeit) : ''}</div>
-      <div class="karte kachel"><b>${b?.median_heute_kg != null ? (b.median_heute_kg > 0 ? '+' : '') + zahl(b.median_heute_kg, 2) + ' kg' : '–'}</b>heute je Volk (Mittel)${b?.voelker_im_flug != null ? ` · ${b.voelker_im_flug} fliegen` : ''}</div>
-      <div class="karte kachel"><b>${b?.aussen_temp_c != null ? zahl(b.aussen_temp_c, 1) + ' °C' : '–'}</b>außen${b?.aussen_feuchte_pct != null ? ` · ${b.aussen_feuchte_pct} %` : ''}</div>
+      <div class="karte kachel"><b>${b?.median_heute_kg != null ? (b.median_heute_kg > 0 ? '+' : '') + zahl(b.median_heute_kg, 2) + ' kg' : '–'}</b>heute je Volk (Mittel)${b?.voelker_im_flug != null ? ` · ${esc(b.voelker_im_flug)} fliegen` : ''}</div>
+      <div class="karte kachel"><b>${b?.aussen_temp_c != null ? zahl(b.aussen_temp_c, 1) + ' °C' : '–'}</b>außen${b?.aussen_feuchte_pct != null ? ` · ${esc(b.aussen_feuchte_pct)} %` : ''}</div>
       <div class="karte kachel"><b>${b?.akku_v != null ? zahl(b.akku_v, 2) + ' V' : '–'}</b>Akku${b?.status?.lastabwurf ? ' · <span class="rot-t">Lastabwurf</span>' : ''}${b?.status?.bearbeitung ? ' · in Bearbeitung' : ''}</div>
-      ${w ? `<div class="karte kachel"><b>${w.wind_ms != null ? zahl(w.wind_ms, 1) + ' m/s' : '–'}</b>Wind${w.richtung_grad != null ? ' aus ' + w.richtung_grad + '°' : ''}${w.boe_ms != null ? ', Böe ' + zahl(w.boe_ms, 1) : ''} · Regen heute ${zahl(w.regen_heute_mm ?? 0, 1)} mm${swLuftdruck(w, d.wetter_vor3h)}</div>` : ''}
+      ${w ? `<div class="karte kachel"><b>${w.wind_ms != null ? zahl(w.wind_ms, 1) + ' m/s' : '–'}</b>Wind${w.richtung_grad != null ? ' aus ' + esc(w.richtung_grad) + '°' : ''}${w.boe_ms != null ? ', Böe ' + zahl(w.boe_ms, 1) : ''} · Regen heute ${zahl(w.regen_heute_mm ?? 0, 1)} mm${swLuftdruck(w, d.wetter_vor3h)}</div>` : ''}
     </div>
-    <div class="karte" style="margin-top:12px"><label>Standplatz in der App
-      <select onchange="swPlatz('${s.stand}',this.value)"><option value="">– keiner –</option>${db.standorte.map(o => `<option value="${o.id}" ${platz?.id === o.id ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select></label>
+    ${nur ? '' : `<div class="karte" style="margin-top:12px"><label>Standplatz in der App
+      <select onchange="swPlatz(${st},this.value)"><option value="">– keiner –</option>${db.standorte.map(o => `<option value="${esc(o.id)}" ${platz?.id === o.id ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select></label>
       <div class="klein-t leise">Mit Standplatz: Arbeitszeit-Start schaltet den Bearbeitungsmodus ein; das Trachtpotenzial zeigt die gemessene Zunahme.</div></div>
     ${swNfcKarte(s.stand)}
     ${swFlugzaehlerKarte(d)}
     ${swTaktKarte(d)}
-    ${swEinstellKarte(d)}
+    ${swEinstellKarte(d)}`}
     ${swAkkuKarte(d)}
     ${swLageKarte(d)}
     <h3>Völker</h3>` +
     tabelle(['Waage', 'Volk', 'Gewicht', 'Heute', 'Innen', 'Varroa', 'Messung', ''], d.voelker.map(v => [
-      '<b>' + v.volk + '</b>' + (v.volk === 1 ? ' <span class="leise klein-t">Master</span>' : ''), optVolk(v.volk),
+      '<b>' + esc(v.volk) + '</b>' + (v.volk === 1 ? ' <span class="leise klein-t">Master</span>' : ''), optVolk(v.volk),
       v.gewicht_g != null ? zahl(v.gewicht_g / 1000, 1) + ' kg' : '–',
       v.heute_kg != null ? marke((v.heute_kg > 0 ? '+' : '') + zahl(v.heute_kg, 2) + ' kg', v.heute_kg < -0.8 ? 'rot' : v.heute_kg > 0.3 ? 'gruen' : '') : '–',
       v.t_innen != null ? zahl(v.t_innen, 1) + ' °C' : '–', v.bienen ? zahl(v.varroa / v.bienen * 1000, 1) + ' ‰' : '–',
-      swVor(v.zeit * 1000), `<button class="klein" title="Verlauf" onclick="swVolkOeffnen('${s.stand}',${v.volk})">📈</button>
-        <button class="klein" title="Kalibrieren" onclick="swKalibStart('${s.stand}',${v.volk})">⚖</button>`])) +
+      swVor(v.zeit * 1000), `<button class="klein" title="Verlauf" onclick="swVolkOeffnen(${st},${Number(v.volk)})">📈</button>
+        ${nur ? '' : `<button class="klein" title="Kalibrieren" onclick="swKalibStart(${st},${Number(v.volk)})">⚖</button>`}`])) +
     (d.tracht ? '<h3>Tracht</h3><div class="raster">' + swTrachtKarten(d) + '</div>' : '') +
     '<h3>Ereignisse (3 Tage)</h3>' + swEreignisTabelle(d.ereignisse, s.stand) +
     (offen.length ? '<h3>Offene Befehle</h3>' + tabelle(['Seit', 'Befehl', 'Weg'], offen.map(x => [swVor(x.angelegt), esc(x.text || swBefehlText(x)), x.downlink ? 'Funk' : x.abgeholt ? 'abgeholt' : 'wartet auf Abgleich'])) : '') +
     (abgelaufen.length ? '<h3>Abgelaufen (7 Tage nicht ausgeführt)</h3><p class="klein-t leise">Die Waage hat den Befehl eine Woche lang nicht bestätigt – ist sie abgebaut, ohne Strom oder außer Funkreichweite? Bei Bedarf neu stellen.</p>' +
       tabelle(['Gestellt', 'Befehl'], abgelaufen.map(x => [swVor(x.angelegt), esc((x.text || swBefehlText(x)).replace(' (abgelaufen – Waage nicht erreicht)', ''))])) : '') +
-    swFirmwareKarte(d) +
-    (d.status ? `<p class="leise klein-t">Gerät: Firmware ${esc(d.status.firmware)} · SF ${d.status.spreizfaktor ?? '–'} · SD ${d.status.sd_belegt_pct ?? '–'} % · Handy-Abgleich vor ${d.status.tage_seit_abgleich ?? '–'} Tagen</p>` : '');
+    (nur ? '' : swFirmwareKarte(d) + swNeuKoppelnKarte(s)) +
+    (d.status ? `<p class="leise klein-t">Gerät: Firmware ${esc(d.status.firmware)} · SF ${esc(d.status.spreizfaktor ?? '–')} · SD ${esc(d.status.sd_belegt_pct ?? '–')} % · Handy-Abgleich vor ${esc(d.status.tage_seit_abgleich ?? '–')} Tagen</p>` : '');
 }
+// Karte am Stand: eigenen Master neu koppeln (mit Passwort) – nicht bei einem Archiv-Stand
+const swNeuKoppelnKarte = s => `<div class="karte" style="margin-top:12px"><h4>🔗 Master neu koppeln</h4>
+    <div class="klein-t">Neuer oder getauschter Master, oder der Master wurde zurückgesetzt: mit deinem Passwort einen Kopplungscode für
+      diesen Stand holen. Messwerte und Zuordnungen bleiben.</div>
+    <button class="klein" style="margin-top:6px" onclick="swNeuKoppelnStart(${jsText(s.stand)})">🔗 Master neu koppeln</button></div>`;
 // Luftdruck mit Tendenz der letzten 3 Stunden (Wetter-Einheit mit BME280): ↗ steigend ab +1,5 hPa, ↘ fallend ab −1,5 hPa
 function swLuftdruck(w, vor3h) {
   if (w.luftdruck_hpa == null) return '';
@@ -733,7 +834,7 @@ async function swEinstellSetzen() {
 // Der Sendetakt hat eine Untergrenze: TTN erlaubt 30 s Sendezeit am Tag; wie viel ein Bericht braucht, hängt vom
 // Spreizfaktor (SF) ab, den das Netz wählt. Der Master hält die Grenze selbst ein – die App zeigt sie nur an.
 const SW_MESS = [5, 10, 15, 20, 30, 60], SW_SENDE = [5, 10, 15, 20, 30, 40, 45, 60, 90, 120, 180, 240];
-const swMin = m => m >= 60 && m % 60 === 0 ? `${m / 60} h` : `${m} min`;
+const swMin = x => { const m = Number(x); return m >= 60 && m % 60 === 0 ? `${m / 60} h` : `${m} min`; };   // Zahl auch vom Server: nie roh
 function swTaktKarte(d) {
   const st = d.status || {}, g = d.sendegrenze || { kuerzester: {} };
   const mess = Number($('#sw-mess')?.value) || st.mess_takt_min || 15;
@@ -745,7 +846,7 @@ function swTaktKarte(d) {
       <label>Bericht senden alle<select id="sw-sende">${sende.map(x => `<option value="${x}" ${x < grenze ? 'disabled' : ''} ${x === Math.max(wahlS, grenze) ? 'selected' : ''}>${swMin(x)}${x < grenze ? ' (zu oft)' : ''}</option>`).join('')}</select></label>
       <button onclick="swTaktSetzen()">Übernehmen</button></div>
     <div class="klein-t leise">Jetzt: messen ${st.mess_takt_min ? swMin(st.mess_takt_min) : '–'}, senden ${st.sende_takt_min ? swMin(st.sende_takt_min) : '–'} (laut Gerätestatus).
-      Grenze bei ${g.sf ? 'SF ' + g.sf : 'unbekanntem SF (gerechnet mit SF 12)'}: höchstens alle <b>${swMin(grenze)}</b> ein Bericht
+      Grenze bei ${g.sf ? 'SF ' + esc(g.sf) : 'unbekanntem SF (gerechnet mit SF 12)'}: höchstens alle <b>${swMin(grenze)}</b> ein Bericht
       – TTN erlaubt 30 s Sendezeit am Tag. Wird der Empfang schlechter (höherer SF), verlängert der Master den Sendetakt selbst.
       Alarme gehen immer sofort. Der Messtakt wechselt zur nächsten vollen Stunde; kürzer messen braucht mehr Strom.</div></div>`;
 }
@@ -786,10 +887,10 @@ function swFirmwareKarte(d) {
       <td>${ziel ? `${esc(ziel.version)} · ${fertig}/${betroffen.length} fertig${ziel.ab || ziel.bis ? `<div class="klein-t leise">${esc(ziel.platinen)}</div>` : ''}
           <div class="klein-t">${ziel.gestartet ? (ziel.startAngekommen ? '▶ gestartet, Master hat es' : '▶ gestartet – wartet auf den Master') : '⏸ bereitgestellt, nicht gestartet'}</div>
           ${!ziel.gestartet && fertig < betroffen.length ? `<button class="klein haupt" onclick="swFwStarten(${art})">▶ Update starten</button>` : ''}` : '–'}</td>
-      <td><select id="sw-fw-${art}"><option value="0">– keine bereitstellen –</option>${auswahl.map(p => `<option value="${p.id}" ${ziel?.id === p.id ? 'selected' : ''}>${esc(p.version)}${p.ab || p.bis ? ' · ' + esc(p.platinen) : ''} (${zahl(p.groesse / 1024, 0)} KB)</option>`).join('')}</select>
+      <td><select id="sw-fw-${art}"><option value="0">– keine bereitstellen –</option>${auswahl.map(p => `<option value="${esc(p.id)}" ${ziel?.id === p.id ? 'selected' : ''}>${esc(p.version)}${p.ab || p.bis ? ' · ' + esc(p.platinen) : ''} (${zahl(p.groesse / 1024, 0)} KB)</option>`).join('')}</select>
         <button class="klein" onclick="swFwFreigeben(${art})">Übernehmen</button></td></tr>`;
   }).join('');
-  const wer = v => v.nr > 100 ? `Kamera an ${v.nr === 101 ? 'Master' : 'Waage ' + (v.nr - 100)}` : v.nr === 1 ? 'Master' : 'Nr. ' + v.nr;
+  const wer = v => v.nr > 100 ? `Kamera an ${v.nr === 101 ? 'Master' : 'Waage ' + (v.nr - 100)}` : v.nr === 1 ? 'Master' : 'Nr. ' + esc(v.nr);
   const meldungen = f.versionen.filter(v => v.meldung || v.gesperrt)
     .map(v => `<li>${wer(v)}: ${esc(v.meldung || '')}${v.gesperrt ? ` (Version ${esc(v.gesperrt)} gesperrt – lief dort nicht)` : ''}</li>`).join('');
   return `<h3>Firmware</h3><div class="karte"><div class="tw"><table><tr><th>Gerät</th><th>läuft (Anzahl)</th><th>bereitgestellt</th><th>Version wählen</th></tr>${zeilen ||
@@ -857,7 +958,7 @@ function swKalibSeite() {
   const k = swKal, v = swVolkVon(k.stand, k.nr);
   const titel = `Waage ${k.nr}${v ? ' · ' + esc(v.name) : ''} kalibrieren`;
   const zurueck = `<button onclick="swKalibAbbrechen()">← Zurück</button>`;
-  const fehler = swFehler ? `<p class="rot-t">${esc(swFehler)}</p>` : '';
+  const fehler = swFehlerKurz();
   let inhalt;
   if (k.schritt === 0) inhalt = `<div class="karte"><h4>Vorbereiten</h4><ol>
       <li>Ein <b>genau bekanntes Prüfgewicht</b> bereitlegen: mindestens 2 kg, besser 10–20 kg (z. B. Wasserkanister, vorher auf einer guten Waage gewogen).</li>
@@ -930,12 +1031,12 @@ function swEreignisTabelle(liste, stand) {
     const v = swVolkVon(stand, e.volk);
     const titel = `${SW_ARTEN[e.art] || e.artname || ''} ${e.volk ? 'Volk ' + e.volk : ''}`;
     const clips = e.clips || (e.clip ? [e.clip] : []);
-    const video = clips.length ? clips.map(c => `<button class="klein" title="Video ${c.quelle === 'flugloch' ? 'vom Flugloch' : 'der Übersichtskamera'}" onclick="swVideo('${esc(c.url)}','${esc(titel)}',${e.zeit},'${c.quelle || ''}')">▶ ${c.quelle === 'flugloch' ? 'Flugloch' : 'Übersicht'}</button> `).join('')
+    const video = clips.length ? clips.map(c => `<button class="klein" title="Video ${c.quelle === 'flugloch' ? 'vom Flugloch' : 'der Übersichtskamera'}" onclick="swVideo(${jsText(c.url)},${jsText(titel)},${Number(e.zeit)},${jsText(c.quelle || '')})">▶ ${c.quelle === 'flugloch' ? 'Flugloch' : 'Übersicht'}</button> `).join('')
       : e.clip_erwartet ? '<span class="leise klein-t" title="Die Kameras laden beim nächsten Handy-Abgleich am Stand hoch">🎥 beim nächsten Besuch</span> ' : '';
     return [new Date(e.zeit * 1000).toLocaleString('de-AT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }),
-      e.volk ? (v ? esc(v.name) : e.volk) : 'Stand', (e.alarm ? '🚨 ' : '') + esc(SW_ARTEN[e.art] || e.artname || e.art) + (e.wert === 0 && !e.alarm ? ' <span class="leise">– vorbei</span>' : '')
-        + (e.lat != null && e.lon != null ? ` <a href="https://www.openstreetmap.org/?mlat=${e.lat}&mlon=${e.lon}#map=17/${e.lat}/${e.lon}" target="_blank" rel="noopener" title="Position des Masters beim Alarm (GNSS des Modems)">📍 Karte</a>` : ''),
-      video + (v && !e.uebernommen ? `<button class="klein" onclick="swUebernehmen(${e.id},'${stand}')">→ Stockführung</button>` : e.uebernommen ? '<span class="leise klein-t">übernommen</span>' : '')];
+      e.volk ? (v ? esc(v.name) : esc(e.volk)) : 'Stand', (e.alarm ? '🚨 ' : '') + esc(SW_ARTEN[e.art] || e.artname || e.art) + (e.wert === 0 && !e.alarm ? ' <span class="leise">– vorbei</span>' : '')
+        + (e.lat != null && e.lon != null ? ` <a href="https://www.openstreetmap.org/?mlat=${Number(e.lat)}&amp;mlon=${Number(e.lon)}#map=17/${Number(e.lat)}/${Number(e.lon)}" target="_blank" rel="noopener" title="Position des Masters beim Alarm (GNSS des Modems)">📍 Karte</a>` : ''),
+      video + (v && !e.uebernommen ? `<button class="klein" onclick="swUebernehmen(${Number(e.id)},${jsText(stand)})">→ Stockführung</button>` : e.uebernommen ? '<span class="leise klein-t">übernommen</span>' : '')];
   }));
 }
 
@@ -1044,14 +1145,14 @@ async function swVolkLaden() {
 }
 function swVolkSeite() {
   const v = swVolkVon(swStandAktiv, swVolkAktiv), d = swVolkDaten;
-  const titel = `Waage ${swVolkAktiv}${v ? ' · ' + esc(v.name) : ''}`;
+  const titel = `Waage ${esc(swVolkAktiv)}${v ? ' · ' + esc(v.name) : ''}`, nr = Number(swVolkAktiv), nur = swNurLesen(swStandAktiv);
   const auswahl = [7, 30, 90, 365].map(t => `<button class="${t === swVolkTage ? 'haupt' : ''}" onclick="swVolkTage=${t};swVolkLaden()">${t === 365 ? '1 Jahr' : t + ' Tage'}</button>`).join('');
   if (!d) { main().innerHTML = kopf(titel, swZurueck('stand')) + '<p class="leise">Lade …</p>'; return; }
   const p = k => d.werte.map(w => ({ t: w.zeit * 1000, wert: w[k] == null ? null : (k === 'gewicht_g' ? w[k] / 1000 : w[k]) }));
-  main().innerHTML = kopf(titel, swZurueck('stand') + (v ? `<button onclick="detailVolk='${v.id}';gehe('voelker')">Stockkarte</button>` : '') +
-      `<button onclick="swBefehl('bearbeitung',${swVolkAktiv},120,'Volk ${swVolkAktiv} 2 h in Bearbeitung')">🛠 Bearbeitung 2 h</button>
-       <button onclick="swKalibStart(swStandAktiv,swVolkAktiv)">⚖ Kalibrieren</button>`) +
-    `<div class="zeile" style="margin-bottom:10px">${auswahl}</div>` + (swFehler ? `<p class="rot-t">${esc(swFehler)}</p>` : '') +
+  main().innerHTML = kopf(titel, swZurueck('stand') + (v ? `<button onclick="detailVolk=${jsText(v.id)};gehe('voelker')">Stockkarte</button>` : '') +
+      (nur ? '' : `<button onclick="swBefehl('bearbeitung',${nr},120,${jsText(`Volk ${nr} 2 h in Bearbeitung`)})">🛠 Bearbeitung 2 h</button>
+       <button onclick="swKalibStart(swStandAktiv,swVolkAktiv)">⚖ Kalibrieren</button>`)) +
+    `<div class="zeile" style="margin-bottom:10px">${auswahl}</div>` + swFehlerKurz() +
     `<div class="raster">${swKurve('Gewicht', p('gewicht_g'), '#a87400', 'kg') || '<div class="karte leise">Noch zu wenig Werte.</div>'}
       ${kurve('Zunahme je Tag', d.tage.map(t => ({ datum: t.tag, wert: t.aenderung_kg })), '#3d8b40', 'kg')}
       ${swKurve('Innentemperatur', p('t_innen'), '#c0392b', '°C')}${swKurve('Brut-Temperatur', p('t_brut'), '#e67e22', '°C')}
@@ -1062,14 +1163,14 @@ function swVolkSeite() {
     (d.clips?.length ? '<h3>Videos der Übersichtskamera</h3>' + tabelle(['Zeit', 'Ereignis', ''], d.clips.map(c => [
       new Date((c.ereignis_zeit || c.zeit) * 1000).toLocaleString('de-AT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }),
       esc(SW_ARTEN[c.ereignis_art] || 'Aufnahme') + ` <span class="leise klein-t">${c.quelle === 'flugloch' ? 'Flugloch' : 'Übersicht'}</span>`,
-      `<button class="klein" onclick="swVideo('${esc(c.url)}','${esc(SW_ARTEN[c.ereignis_art] || 'Aufnahme')} Volk ${swVolkAktiv}',${c.ereignis_zeit || c.zeit},'${c.quelle || ''}')">▶ Video</button>`])) : '');
+      `<button class="klein" onclick="swVideo(${jsText(c.url)},${jsText(`${SW_ARTEN[c.ereignis_art] || 'Aufnahme'} Volk ${nr}`)},${Number(c.ereignis_zeit || c.zeit)},${jsText(c.quelle || '')})">▶ Video</button>`])) : '');
 }
 
 // ---------- Sensor-Erweiterungen je Volk (Server: lib/erweiterungen.js) ----------
 // Jede Karte erscheint nur, wenn es dazu Daten gibt – ohne Sensor fehlt sie einfach.
 function swErweiterungen(x) {
-  const k = [];
-  const tagKurz = t => t.slice(8, 10) + '.' + t.slice(5, 7) + '.';
+  const k = [], nur = swNurLesen(swStandAktiv);                     // Archiv: nur ansehen (keine Flugloch-Befehle, kein Mindestgewicht)
+  const tagKurz = t => esc(String(t ?? '').slice(8, 10) + '.' + String(t ?? '').slice(5, 7) + '.');
   if (x.lage) k.push(swLageVolk(x.lage, swStandAktiv, swVolkAktiv));
   if (x.traube) {
     const j = x.traube.jetzt, n = j.temps.length;
@@ -1077,59 +1178,59 @@ function swErweiterungen(x) {
       : `hsl(${Math.max(0, 220 - Math.max(0, t) * 6)},70%,${j.lage === i + 1 ? 45 : 70}%)`};color:${j.lage === i + 1 ? '#fff' : '#222'}">
       <b>${t == null ? '–' : zahl(t, 1)}</b><div class="klein-t">${i + 1}</div></div>`).join('');
     k.push(`<div class="karte"><h4>🌡 Wintertraube (${n} Fühler)</h4><div style="display:flex;gap:3px">${balken}</div>
-      <div class="klein-t" style="margin-top:6px">${j.lage ? `Traube bei Fühler ${j.lage} (${zahl(j.maxC, 1)} °C)` + (j.amRand ? ' – <span class="rot-t">am Rand: Futter auf dieser Seite prüfen</span>' : '') : 'Keine Traube erkannt (alle Fühler unter 15 °C).'}
+      <div class="klein-t" style="margin-top:6px">${j.lage ? `Traube bei Fühler ${esc(j.lage)} (${zahl(j.maxC, 1)} °C)` + (j.amRand ? ' – <span class="rot-t">am Rand: Futter auf dieser Seite prüfen</span>' : '') : 'Keine Traube erkannt (alle Fühler unter 15 °C).'}
       · ${swVor(j.zeit * 1000)}</div>
-      <div class="klein-t leise">Lage je Tag: ${x.traube.tage.slice(-7).map(t => `${tagKurz(t.tag)} ${t.lage ?? '–'}${t.amRand ? '!' : ''}`).join(' · ')}</div></div>`);
+      <div class="klein-t leise">Lage je Tag: ${x.traube.tage.slice(-7).map(t => `${tagKurz(t.tag)} ${esc(t.lage ?? '–')}${t.amRand ? '!' : ''}`).join(' · ')}</div></div>`);
   }
   if (x.co2) {
     const j = x.co2.jetzt;
-    k.push(kurve(`CO₂ im Stock – jetzt ${j.ppm} ppm`, x.co2.tage.map(t => ({ datum: t.tag, wert: t.mittel })), '#556b2f', 'ppm'));
+    k.push(kurve(`CO₂ im Stock – jetzt ${esc(j.ppm)} ppm`, x.co2.tage.map(t => ({ datum: t.tag, wert: t.mittel })), '#556b2f', 'ppm'));
   }
   if (x.flug) {
     const t = x.flug.tage, l = t[t.length - 1];
     k.push(`<div class="karte"><h4>🐝 Flugloch-Zähler</h4>
-      <div class="klein-t">Heute ${l.hinein} hinein · ${l.hinaus} hinaus · Bilanz ${l.bilanz > 0 ? '+' : ''}${l.bilanz}</div>
-      ${l.gassen ? `<div class="klein-t leise">${l.gassen} Gassen · ${l.doppelt || 0} × zwei Bienen erkannt${l.sonne != null ? ` · Sonne im Sensor ${l.sonne} %` : ''}</div>` : ''}
-      ${l.gestoerteGassen ? `<div class="klein-t rot-t">${l.gestoerteGassen} ${l.gestoerteGassen === 1 ? 'Gasse' : 'Gassen'} gestört – reinigen (Biene sitzt, Schmutz, Propolis)</div>`
+      <div class="klein-t">Heute ${esc(l.hinein)} hinein · ${esc(l.hinaus)} hinaus · Bilanz ${l.bilanz > 0 ? '+' : ''}${esc(l.bilanz)}</div>
+      ${l.gassen ? `<div class="klein-t leise">${esc(l.gassen)} Gassen · ${esc(l.doppelt || 0)} × zwei Bienen erkannt${l.sonne != null ? ` · Sonne im Sensor ${esc(l.sonne)} %` : ''}</div>` : ''}
+      ${l.gestoerteGassen ? `<div class="klein-t rot-t">${esc(l.gestoerteGassen)} ${l.gestoerteGassen === 1 ? 'Gasse' : 'Gassen'} gestört – reinigen (Biene sitzt, Schmutz, Propolis)</div>`
         : l.gestoert ? '<div class="klein-t rot-t">Lichtschranke gestört (verschmutzt?)</div>' : ''}
-      ${tabelle(['Tag', 'hinein', 'hinaus', 'Bilanz'], t.slice(-7).reverse().map(x => [tagKurz(x.tag), x.hinein, x.hinaus,
+      ${tabelle(['Tag', 'hinein', 'hinaus', 'Bilanz'], t.slice(-7).reverse().map(x => [tagKurz(x.tag), esc(x.hinein), esc(x.hinaus),
         marke((x.bilanz > 0 ? '+' : '') + x.bilanz, x.hinaus >= 500 && x.hinaus - x.hinein > 0.3 * x.hinaus ? 'rot' : '')]))}</div>`);
   }
   if (x.flugloch) {
     const f = x.flugloch, eng = [1, 2, 3, 5].includes(f.zustand);   // 4 = blockiert
     k.push(`<div class="karte"><h4>🚪 Flugloch-Schieber</h4>
       <div class="klein-t">${f.zustand === 4 ? '<b class="rot-t">Schieber blockiert</b> – bitte nachsehen (Hindernis, Propolis)'
-        : eng ? `<b class="rot-t">Verengt (${esc(f.zustandText || '')})</b> auf ${f.offen} von ${f.gassen} Gassen (${swVor(f.seit * 1000)})`
-        : `Ganz offen (${f.offen} Gassen)${f.aufGrund ? ` · zuletzt geöffnet: ${esc(f.aufGrund)}` : ''}`}</div>
-      ${f.kameraProzent != null ? `<div class="klein-t leise">Kamera sieht den Schieber zu ${f.kameraProzent} % geschlossen</div>` : ''}
-      ${f.korrekturen ? `<div class="klein-t leise">Position ${f.korrekturen}× neu abgeglichen</div>` : ''}
-      <div class="zeile" style="margin-top:6px">${eng || f.zustand === 4 ? '<button onclick="swFlugloch(false)">Wieder öffnen</button>' : ''}
+        : eng ? `<b class="rot-t">Verengt (${esc(f.zustandText || '')})</b> auf ${esc(f.offen)} von ${esc(f.gassen)} Gassen (${swVor(f.seit * 1000)})`
+        : `Ganz offen (${esc(f.offen)} Gassen)${f.aufGrund ? ` · zuletzt geöffnet: ${esc(f.aufGrund)}` : ''}`}</div>
+      ${f.kameraProzent != null ? `<div class="klein-t leise">Kamera sieht den Schieber zu ${esc(f.kameraProzent)} % geschlossen</div>` : ''}
+      ${f.korrekturen ? `<div class="klein-t leise">Position ${esc(f.korrekturen)}× neu abgeglichen</div>` : ''}
+      ${nur ? '' : `<div class="zeile" style="margin-top:6px">${eng || f.zustand === 4 ? '<button onclick="swFlugloch(false)">Wieder öffnen</button>' : ''}
         ${!eng ? '<button class="klein" onclick="swFlugloch(true)">Jetzt verengen</button>' : ''}
         ${f.zustand !== 5 ? '<button class="klein" onclick="swFlugloch(true, true)">Gefüttert</button>' : ''}</div>
       <div class="klein-t leise">Bei Räuberei oder Hornissen verengt der Zähler selbst. „Wieder öffnen“ hält ihn 24 Stunden davon ab
-        (Hornissen ausgenommen). Der Befehl kommt mit der nächsten Runde an (bis 15 min).</div></div>`);
+        (Hornissen ausgenommen). Der Befehl kommt mit der nächsten Runde an (bis 15 min).</div>`}</div>`);
   }
   if (x.hornisse) {
     const mit = x.hornisse.tage.filter(t => t.max > 0);
-    k.push(`<div class="karte"><h4>🐝 Hornissen am Flugloch</h4><div class="klein-t">${mit.length ? `An ${mit.length} der letzten ${x.hornisse.tage.length} Tage gesehen, zuletzt ${tagKurz(mit[mit.length - 1].tag)} (bis ${mit[mit.length - 1].max} gleichzeitig).`
+    k.push(`<div class="karte"><h4>🐝 Hornissen am Flugloch</h4><div class="klein-t">${mit.length ? `An ${mit.length} der letzten ${x.hornisse.tage.length} Tage gesehen, zuletzt ${tagKurz(mit[mit.length - 1].tag)} (bis ${esc(mit[mit.length - 1].max)} gleichzeitig).`
       : 'In den letzten 14 Tagen keine gesehen.'}</div></div>`);
   }
   if (x.futter) {
     const f = x.futter;
     k.push(`<div class="karte"><h4>🍯 Futter (Winter)</h4>
-      <div class="klein-t">Verbrauch ${f.verbrauch_g_tag} g/Tag · Gewicht nachts ${zahl(f.aktuell_kg, 1)} kg${f.reicht_tage != null
-        ? ` · reicht etwa <b class="${f.reicht_tage < 21 ? 'rot-t' : ''}">${Math.max(0, f.reicht_tage)} Tage (bis ${fmtD(f.reicht_bis)})</b>` : ''}</div>
-      <div class="zeile" style="margin-top:6px"><label style="flex:1">Gewicht ohne Futter (Beute + Volk + leere Waben), kg
-        <input id="sw-mindest" type="number" step="0.5" min="0" value="${f.mindest_kg ?? ''}" placeholder="z. B. 22"></label>
+      <div class="klein-t">Verbrauch ${esc(f.verbrauch_g_tag)} g/Tag · Gewicht nachts ${zahl(f.aktuell_kg, 1)} kg${f.reicht_tage != null
+        ? ` · reicht etwa <b class="${f.reicht_tage < 21 ? 'rot-t' : ''}">${esc(Math.max(0, f.reicht_tage))} Tage (bis ${esc(fmtD(f.reicht_bis))})</b>` : ''}</div>
+      ${nur ? (f.mindest_kg != null ? `<div class="klein-t">Gewicht ohne Futter: ${esc(f.mindest_kg)} kg</div>` : '') : `<div class="zeile" style="margin-top:6px"><label style="flex:1">Gewicht ohne Futter (Beute + Volk + leere Waben), kg
+        <input id="sw-mindest" type="number" step="0.5" min="0" value="${esc(f.mindest_kg ?? '')}" placeholder="z. B. 22"></label>
         <button onclick="swMindest()">Speichern</button></div>
-      <div class="klein-t leise">Mit diesem Wert rechnet die App, wie lange das Futter reicht, und meldet, wenn es unter 3 Wochen sind.</div></div>`);
+      <div class="klein-t leise">Mit diesem Wert rechnet die App, wie lange das Futter reicht, und meldet, wenn es unter 3 Wochen sind.</div>`}</div>`);
   }
   if (x.modul) {
     const m = x.modul;
-    k.push(`<div class="karte"><h4>🖼 ${m.raehmchen ? 'Rähmchen-Modul' : 'Stockmodul'} (${m.funk ? 'Funk' : 'Kabel'})${m.rev ? ' · Rev ' + String.fromCharCode(64 + m.rev) : ''}</h4>
-      <div class="klein-t">${esc(m.stufe)}${m.plaetze ? ` · ${m.plaetze} Fühler` : ''} · ${swVor(m.zeit * 1000)}</div>
-      ${m.funk ? `<div class="klein-t">Akku <b class="${m.akkuProzent != null && m.akkuProzent < 15 ? 'rot-t' : ''}">${m.akkuMv != null ? zahl(m.akkuMv / 1000, 2) + ' V (etwa ' + m.akkuProzent + ' %)' : '–'}</b>${m.rssi != null ? ` · Funk ${m.rssi} dBm${m.rssi < -85 ? ' <span class="rot-t">(schwach)</span>' : ''}` : ''}</div>` : ''}
-      <div class="klein-t leise">Firmware ${m.fw || '?'}</div></div>`);
+    k.push(`<div class="karte"><h4>🖼 ${m.raehmchen ? 'Rähmchen-Modul' : 'Stockmodul'} (${m.funk ? 'Funk' : 'Kabel'})${m.rev ? ' · Rev ' + esc(String.fromCharCode(64 + Number(m.rev))) : ''}</h4>
+      <div class="klein-t">${esc(m.stufe)}${m.plaetze ? ` · ${esc(m.plaetze)} Fühler` : ''} · ${swVor(m.zeit * 1000)}</div>
+      ${m.funk ? `<div class="klein-t">Akku <b class="${m.akkuProzent != null && m.akkuProzent < 15 ? 'rot-t' : ''}">${m.akkuMv != null ? zahl(m.akkuMv / 1000, 2) + ' V (etwa ' + esc(m.akkuProzent) + ' %)' : '–'}</b>${m.rssi != null ? ` · Funk ${esc(m.rssi)} dBm${m.rssi < -85 ? ' <span class="rot-t">(schwach)</span>' : ''}` : ''}</div>` : ''}
+      <div class="klein-t leise">Firmware ${esc(m.fw || '?')}</div></div>`);
   }
   if (x.raehmchen) {
     const j = x.raehmchen.jetzt, n = j.temps.length;
@@ -1137,7 +1238,7 @@ function swErweiterungen(x) {
       : `hsl(${Math.max(0, 220 - Math.max(0, t) * 6)},70%,${j.warm === i + 1 ? 45 : 70}%)`};color:${j.warm === i + 1 ? '#fff' : '#222'}">
       <b>${t == null ? '–' : zahl(t, 1)}</b><div class="klein-t">${i + 1}</div></div>`).join('');
     k.push(`<div class="karte"><h4>🌡 Wabe entlang (vorne → hinten)</h4><div style="display:flex;gap:3px">${balken}</div>
-      <div class="klein-t" style="margin-top:6px">${j.warm ? `Wärmster Platz ${j.warm}${j.maxC != null ? ` (${zahl(j.maxC, 1)} °C)` : ''} · Brutnest ca. ${j.brutCm} cm`
+      <div class="klein-t" style="margin-top:6px">${j.warm ? `Wärmster Platz ${esc(j.warm)}${j.maxC != null ? ` (${zahl(j.maxC, 1)} °C)` : ''} · Brutnest ca. ${esc(j.brutCm)} cm`
         + (j.ende ? ` – <span class="rot-t">Traube am Wabenende (${j.seite === 1 ? 'vorne' : 'hinten'})</span>` : '') : 'Zu wenige Fühler für die Lage.'} · ${swVor(j.zeit * 1000)}</div></div>`);
     k.push(kurve('Brutnest-Breite (cm)', x.raehmchen.tage.map(t => ({ datum: t.tag, wert: t.brutCm })), '#b45309', 'cm'));
   }
@@ -1169,10 +1270,10 @@ async function swFlugloch(verengen, gefuettert = false) {
 function swFlugzaehlerKarte(d) {
   const l = d.flugzaehler || [];
   if (!l.length) return '';
-  return `<div class="karte" style="margin-top:12px"><h4>🐝 Flugloch-Zähler</h4>` + l.map(z => `<div class="zeile">Knoten ${z.knoten}
+  return `<div class="karte" style="margin-top:12px"><h4>🐝 Flugloch-Zähler</h4>` + l.map(z => `<div class="zeile">Knoten ${esc(z.knoten)}
     <span class="leise klein-t">${swVor(z.zuletzt * 1000)}</span>
-    <select onchange="swFlugzaehler(${z.knoten},this.value)"><option value="">– Volk wählen –</option>${(d.voelker || []).map(v =>
-      `<option value="${v.volk}" ${z.volk === v.volk ? 'selected' : ''}>Waage ${v.volk}${swVolkVon(swStandAktiv, v.volk) ? ' · ' + esc(swVolkVon(swStandAktiv, v.volk).name) : ''}</option>`).join('')}</select></div>`).join('') +
+    <select onchange="swFlugzaehler(${Number(z.knoten)},this.value)"><option value="">– Volk wählen –</option>${(d.voelker || []).map(v =>
+      `<option value="${esc(v.volk)}" ${z.volk === v.volk ? 'selected' : ''}>Waage ${esc(v.volk)}${swVolkVon(swStandAktiv, v.volk) ? ' · ' + esc(swVolkVon(swStandAktiv, v.volk).name) : ''}</option>`).join('')}</select></div>`).join('') +
     '<div class="klein-t leise">An welchem Flugloch sitzt der Zähler? Erst dann laufen seine Zahlen in die Auswertung des Volks.</div></div>';
 }
 async function swFlugzaehler(knoten, volk) {
@@ -1197,7 +1298,7 @@ function swStockkarte(v) {
         kurve('Zunahme je Tag', t.tage.map(x => ({ datum: x.tag, wert: x.aenderung_kg })), '#3d8b40', 'kg') +
         kurve('Milben je 1000 Bienen', t.tage.map(x => ({ datum: x.tag, wert: x.milben_je_1000 })), '#8e2318', '‰', true) + '</div>' +
         (neu.length ? '<h4>Neue Ereignisse der Waage</h4>' + swEreignisTabelle(neu, v.waage.stand) : '') +
-        `<button class="klein" onclick="swVolkOeffnen('${v.waage.stand}',${v.waage.nr});gehe('stockwaage')">Mehr …</button>`;
+        `<button class="klein" onclick="swVolkOeffnen(${jsText(v.waage.stand)},${Number(v.waage.nr)});gehe('stockwaage')">Mehr …</button>`;
     } catch (err) { el.innerHTML = `<p class="leise klein-t">Waage: ${esc(err.message)}</p>`; }
   });
   return '<div id="sw-stockkarte"><p class="leise klein-t">Waage wird geladen …</p></div>';
@@ -1288,8 +1389,8 @@ function swNfcKarte(stand) {
     <div class="klein-t">Handy an den Aufkleber halten: Arbeit beginnt (Waage im Bearbeitungsmodus, keine Meldungen).
       Nochmal halten: Ende – die Zeit kommt unter Arbeitszeit an. Nach 4 h endet es von selbst. Beim ersten Mal einmal anmelden.</div>
     <div style="margin:6px 0;word-break:break-all"><code>${esc(url)}</code></div>
-    <div class="zeile">${web ? `<button onclick="swNfcSchreiben('${esc(url)}')">📲 Aufkleber beschreiben</button>` : ''}
-      <button onclick="navigator.clipboard?.writeText('${esc(url)}').then(()=>alert('Adresse kopiert'))">📋 Adresse kopieren</button></div>
+    <div class="zeile">${web ? `<button onclick="swNfcSchreiben(${jsText(url)})">📲 Aufkleber beschreiben</button>` : ''}
+      <button onclick="navigator.clipboard?.writeText(${jsText(url)}).then(()=>alert('Adresse kopiert'))">📋 Adresse kopieren</button></div>
     <div class="klein-t leise">${web ? 'Nach dem Drücken einen leeren Aufkleber (NTAG213/215) an die Rückseite des Handys halten.'
       : 'iPhone: Aufkleber mit der App „NFC Tools“ beschreiben (Datensatz „URL“, Adresse oben einfügen).'}
       Der Server muss von außen erreichbar sein (https-Adresse, nicht localhost). Wetterfesten Aufkleber nehmen, nicht direkt auf Metall.</div></div>`;
@@ -1300,26 +1401,68 @@ async function swNfcSchreiben(url) {
 }
 
 // ---------- Push ----------
+const swPushDa = () => typeof navigator !== 'undefined' && 'serviceWorker' in navigator && typeof window !== 'undefined' && 'PushManager' in window;
+// Neues Browser-Abo mit dem Schlüssel des Servers (Erlaubnis muss schon da sein)
+async function swPushNeu(reg) {
+  const k = (await swAbruf('/api/app/push/schluessel')).schluessel;
+  const roh = atob(k.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - k.length % 4) % 4));
+  return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: Uint8Array.from(roh, c => c.charCodeAt(0)) });
+}
 async function swPush() {
-  if (!('serviceWorker' in navigator) || !('PushManager' in window)) return alert('Dieser Browser kann keine Push-Meldungen. iPhone: die App zum Home-Bildschirm hinzufügen und von dort öffnen (iOS 16.4+).');
+  if (!swPushDa()) return alert('Dieser Browser kann keine Push-Meldungen. iPhone: die App zum Home-Bildschirm hinzufügen und von dort öffnen (iOS 16.4+).');
   try {
     const reg = await navigator.serviceWorker.ready;
     const alt = await reg.pushManager.getSubscription();
     if (alt && !confirm('Meldungen sind eingeschaltet. Test senden? (Abbrechen = ausschalten)')) {
       await swAbruf('/api/app/push/abbestellen', { method: 'POST', body: JSON.stringify({ endpoint: alt.endpoint }) });
       await alt.unsubscribe();
+      swPushHinweis = '';
       return alert('Meldungen ausgeschaltet.');
     }
     if (!alt) {
       if (await Notification.requestPermission() !== 'granted') return alert('Ohne Erlaubnis keine Meldungen.');
-      const k = (await swAbruf('/api/app/push/schluessel')).schluessel;
-      const roh = atob(k.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - k.length % 4) % 4));
-      const abo = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: Uint8Array.from(roh, c => c.charCodeAt(0)) });
-      await swAbruf('/api/app/push/abo', { method: 'POST', body: JSON.stringify(abo) });
+      await swAbruf('/api/app/push/abo', { method: 'POST', body: JSON.stringify(await swPushNeu(reg)) });
+    } else {                                                         // Abo im Browser: am Server (wieder) an diese Anmeldung hängen
+      const satz = await swPushAnmelden();
+      if (satz !== 'ok' && satz !== 'neu') return alert(satz === 'aus' ? 'Meldungen bitte aus- und wieder einschalten.' : satz);
     }
-    await swAbruf('/api/app/push/test', { method: 'POST', body: '{}' });
+    const r = await swAbruf('/api/app/push/test', { method: 'POST', body: '{}' });
+    // Server ab Aufgabe 7: abos = Abos dieses Kontos für diese Anmeldung; älterer Server ohne Feld: wie bisher
+    if (r.abos === 0) { swPushHinweis = 'Meldungen bitte aus- und wieder einschalten.'; return alert(swPushHinweis); }
+    swPushHinweis = '';
     alert('Meldungen eingeschaltet – eine Testmeldung ist unterwegs.');
   } catch (e) { alert('Meldungen: ' + e.message); }
+}
+// Server ab Aufgabe 7: ein Push-Abo hängt an der Anmeldung und ist nach Abmelden/Passwortwechsel/Ablauf am Server weg, im Browser aber
+// noch da – dann kämen still keine Meldungen. Darum: hat der Browser ein Abo und gilt die Erlaubnis (= Meldungen in der App eingeschaltet),
+// das vorhandene Abo noch einmal an push/abo schicken – ohne Erlaubnis-Dialog. Gehört es am Server einem anderen Konto (409 push_fremd,
+// z. B. zweites Konto am Handy): abbestellen, neu abonnieren, anmelden. 400/403 (z. B. Push-Dienst nicht erlaubt): ruhiger Satz.
+// Rückgabe: 'ok' | 'neu' | 'aus' (kein Abo) | Satz für den Menschen. swPushHinweis steht gelb auf der Seite „Meldungen“.
+let swPushHinweis = '', swPushLaeuft = null;
+function swPushAnmelden() {
+  if (swPushLaeuft) return swPushLaeuft;
+  swPushLaeuft = (async () => {
+    if (!swKonto().token || !swPushDa()) return 'aus';
+    if (typeof Notification !== 'undefined' && Notification.permission !== 'granted') return 'aus';
+    let reg, alt;
+    try { reg = await navigator.serviceWorker.ready; alt = await reg.pushManager.getSubscription(); } catch { return 'aus'; }
+    if (!alt) return 'aus';
+    try {
+      await swAbruf('/api/app/push/abo', { method: 'POST', body: JSON.stringify(alt) });
+      swPushHinweis = ''; return 'ok';
+    } catch (e) {
+      if (e.fehler === 'push_fremd') {
+        try {
+          await alt.unsubscribe();
+          await swAbruf('/api/app/push/abo', { method: 'POST', body: JSON.stringify(await swPushNeu(reg)) });
+          swPushHinweis = ''; return 'neu';
+        } catch { swPushHinweis = 'Meldungen bitte aus- und wieder einschalten.'; return swPushHinweis; }
+      }
+      if (e.status === 400 || e.status === 403) { swPushHinweis = e.message || 'Meldungen bitte aus- und wieder einschalten.'; return swPushHinweis; }
+      return 'ok';                                                   // kein Netz, Server kurz weg: beim nächsten Mal (keine Meldung)
+    }
+  })().finally(() => { swPushLaeuft = null; });
+  return swPushLaeuft;
 }
 
 // Aus einer Push-Meldung geöffnet (./#stockwaage) → gleich auf die Seite
@@ -1329,11 +1472,22 @@ window.addEventListener('load', () => { if (location.hash === '#stockwaage' && t
 // Jede Stufe ist eine eigene Einwilligung: Text lesen, Häkchen „gelesen und einverstanden“, dann Erlauben. Widerruf jederzeit.
 // Standort und Ertrag schickt die App nur mit der jeweiligen Einwilligung an den Server (Standplätze mit Waage).
 let swTeilen = null, swKarteDaten = null, swBetrieb = null, swKarteObj = null;
-const swSeite = was => { swAnsicht = was; swFehler = ''; swSchloss = null; swLeiste = null; swTeilen = swKarteDaten = swBetrieb = null; swStopp(); render(); };
-// Fehler aus swAbruf merken: Text und – bei 402 – die nötige Stufe (sonst bliebe ein altes Schloss stehen)
-function swFehlerVon(e) { swFehler = e.message; swSchloss = e.stufe || null; }
-// swSchloss: nötige Stufe aus einer 402-Antwort → Schloss statt roter Zeile; 'lizenz' = eigener Server in der Einrichtung → gelber Hinweis
-const swFehlerZeile = () => !swFehler ? '' : swSchloss === 'lizenz' ? `<ul class="hinweise"><li>${esc(swFehler)}</li></ul>`
+const swSeite = was => { swAnsicht = was; swFehler = ''; swSchloss = null; swLeiste = null; swTeilen = swKarteDaten = swBetrieb = swSitz = null; swGeladen = {}; swStopp(); render(); };
+// Einmal laden je Öffnen einer Seite: während des Ladens und nach einem Fehler nicht neu fragen – sonst fragt jedes Zeichnen wieder
+// (z. B. 403 „freischaltung“ bei „Daten teilen“ → Abfrage ohne Ende). swSeite (neues Öffnen) setzt es zurück.
+let swGeladen = {};
+function swEinmal(was, fn) { if (swGeladen[was]) return; swGeladen[was] = true; return swNeuLaden(fn); }
+// Fehler aus swAbruf merken: Text und – bei 402 – die nötige Stufe (sonst bliebe ein altes Schloss stehen);
+// Freischaltung, Löschfrist, Warten und Archiv als ruhiger Hinweis (wie das Stufen-Schloss kein Grund zum Abmelden)
+function swFehlerVon(e) {
+  swFehler = e.message;
+  swSchloss = e.stufe || (e.fehler === 'freischaltung' ? 'freischaltung' : SW_RUHIG.includes(e.fehler) ? 'hinweis' : null);
+}
+// swSchloss: nötige Stufe aus einer 402-Antwort → Schloss statt roter Zeile; 'lizenz' = eigener Server in der Einrichtung, 'freischaltung'
+// = Konto wartet auf den Betreiber, 'hinweis' = andere ruhige Antwort → gelber Hinweis
+const swFehlerZeile = () => !swFehler ? '' : swSchloss === 'lizenz' || swSchloss === 'hinweis' ? `<ul class="hinweise"><li>${esc(swFehler)}</li></ul>`
+  : swSchloss === 'freischaltung' ? `<ul class="hinweise"><li>${esc(swFehler)}${swAnsicht === 'konto' ? ''
+    : ' – <a href="#" onclick="swSeite(\'konto\');return false">Konto &amp; Stufe</a>'}</li></ul>`
   : swSchloss ? `<ul class="hinweise"><li class="schloss-zeile">${schloss(swSchloss, swFehler)} ${esc(swFehler)}</li></ul>`
   : `<ul class="hinweise"><li class="rot">${esc(swFehler)}</li></ul>`;
 const swZeit = ms => ms ? new Date(ms).toLocaleString('de-AT', { dateStyle: 'medium', timeStyle: 'short' }) : '';
@@ -1348,23 +1502,23 @@ function swTeilenSeite() {
     `<p class="klein-t leise" style="max-width:680px">Freiwillig und jederzeit widerrufbar. Ohne Freigabe funktioniert die Waage genauso.
       Deine Daten sieht sonst niemand – auch der Betreiber des Servers nicht. Genaueres:
       <a href="#" onclick="swDatenschutz();return false">Datenschutzerklärung</a>.</p>` +
-    (swTeilen == null ? '<p class="leise">Lade …</p>' : swTeilen.map(f => {
+    (swTeilen == null ? (swGeladen.teilen && swFehler ? '' : '<p class="leise">Lade …</p>') : swTeilen.map(f => {
       const fehlt = f.braucht.filter(b => !swTeilen.find(x => x.stufe === b)?.aktiv).map(b => swTeilen.find(x => x.stufe === b)?.titel);
       return `<div class="karte" style="max-width:680px;margin-bottom:10px"><h4>${f.aktiv ? '✅' : '⬜'} ${esc(f.titel)}</h4>
         <p class="klein-t">${esc(f.text)}</p>
         ${f.aktiv ? `<div class="klein-t leise">Erlaubt am ${swZeit(f.erteilt)}</div>
-            <button style="margin-top:6px" onclick="swFreigabe('${f.stufe}',false)">Widerrufen</button>
+            <button style="margin-top:6px" onclick="swFreigabe(${jsText(f.stufe)},false)">Widerrufen</button>
             ${f.stufe === 'standort' ? `<button style="margin-top:6px" onclick="swOrteSenden(true)">📍 Standorte jetzt übertragen</button>` : ''}
             ${f.stufe === 'ertrag' ? `<button style="margin-top:6px" onclick="swErtragSenden(true)">🍯 Ertragsdaten jetzt übertragen</button>` : ''}`
           : fehlt.length ? `<div class="klein-t leise">Zuerst „${esc(fehlt.join('“, „'))}“ erlauben.</div>`
           : `${f.veraltet ? '<div class="klein-t"><b>Neue Fassung – bitte lesen und neu bestätigen</b></div>' : ''}
-            <label class="klein-t" style="display:flex;gap:8px;align-items:flex-start;margin-top:6px"><input type="checkbox" id="sw-ok-${f.stufe}" style="width:auto">
+            <label class="klein-t" style="display:flex;gap:8px;align-items:flex-start;margin-top:6px"><input type="checkbox" id="sw-ok-${esc(f.stufe)}" style="width:auto">
               Ich habe den Text gelesen und bin einverstanden, dass diese Daten gespeichert und so verwendet werden.</label>
-            <button class="haupt" style="margin-top:6px" onclick="swFreigabe('${f.stufe}',true,${f.version})">Erlauben</button>
-            ${f.veraltet ? `<button style="margin-top:6px" onclick="swFreigabe('${f.stufe}',false)">Widerrufen</button>` : ''}
+            <button class="haupt" style="margin-top:6px" onclick="swFreigabe(${jsText(f.stufe)},true,${Number(f.version)})">Erlauben</button>
+            ${f.veraltet ? `<button style="margin-top:6px" onclick="swFreigabe(${jsText(f.stufe)},false)">Widerrufen</button>` : ''}
             ${f.widerrufen ? `<div class="klein-t leise">Widerrufen am ${swZeit(f.widerrufen)}</div>` : ''}`}
       </div>`; }).join(''));
-  if (swTeilen == null) swNeuLaden(async () => { swTeilen = (await swAbruf('/api/app/freigaben')).freigaben; });
+  if (swTeilen == null) swEinmal('teilen', async () => { swTeilen = (await swAbruf('/api/app/freigaben')).freigaben; });
 }
 
 async function swFreigabe(stufe, an, version) {
@@ -1406,10 +1560,10 @@ async function swErtragSenden(melden) {
 function swKarteSeite() {
   const d = swKarteDaten;
   main().innerHTML = kopf('Karte der Stände', swZurueck()) + swFehlerZeile() +
-    (d == null ? '<p class="leise">Lade …</p>' : !d.aktiv ? `<div class="karte">${esc(d.grund)}</div>` :
+    (d == null ? (swGeladen.karte && swFehler ? '' : '<p class="leise">Lade …</p>') : !d.aktiv ? `<div class="karte">${esc(d.grund)}</div>` :
       `<p class="klein-t leise">${d.staende.length} Stände · Lage absichtlich ungenau (bis ${zahl(d.unschaerfe_m)} m verschoben), auch dein eigener. Werte der letzten 7 Tage.</p>
        <div id="sw-karte" style="height:62vh;border-radius:10px"></div>`);
-  if (d == null) return swNeuLaden(async () => { swKarteDaten = await swAbruf('/api/app/karte'); });
+  if (d == null) return swEinmal('karte', async () => { swKarteDaten = await swAbruf('/api/app/karte'); });
   if (!d.aktiv || typeof L === 'undefined') return;
   swKarteObj?.remove();
   swKarteObj = L.map('sw-karte').setView([47.6, 14.1], 7);
@@ -1418,7 +1572,7 @@ function swKarteSeite() {
   for (const s of d.staende) {
     const farbe = s.eigener ? '#1f6feb' : '#e0a100', v = s.werte;
     L.circle([s.lat, s.lon], { radius: d.unschaerfe_m, color: farbe, weight: 1, fillOpacity: 0.15 }).addTo(swKarteObj)
-      .bindPopup(`<b>${s.eigener ? 'Dein Stand' : 'Stand ' + esc(s.id.slice(0, 4))}</b><br>${v.voelker} Völker · gesamt ${w(v.gesamt_kg, 'kg', 0)}<br>
+      .bindPopup(`<b>${s.eigener ? 'Dein Stand' : 'Stand ' + esc(String(s.id ?? '').slice(0, 4))}</b><br>${esc(v.voelker)} Völker · gesamt ${w(v.gesamt_kg, 'kg', 0)}<br>
         Tageszunahme Ø ${v.tageszunahme_kg == null ? '–' : (v.tageszunahme_kg > 0 ? '+' : '') + zahl(v.tageszunahme_kg, 2) + ' kg'} je Volk<br>
         Varroa ${w(v.varroa_je_1000, '‰')} · ${w(v.temperatur_c, '°C')}<br>Wind ${w(v.wind_ms, 'm/s')} · Regen ${w(v.regen_mm, 'mm')}`);
     punkte.push([s.lat, s.lon]);
@@ -1430,7 +1584,7 @@ function swKarteSeite() {
 function swKontoSeite() {
   const a = swKonto(), k = a.konto || {};
   if (!a.token) return swEinstiegSeite(a);
-  main().innerHTML = kopf('Konto &amp; Stufe', swZurueck()) + swFehlerZeile() + `<div class="raster">
+  main().innerHTML = kopf('Konto &amp; Stufe', swZurueck()) + swFehlerZeile() + swZustandKarte(k) + `<div class="raster">
     ${swStufeKarte(a)}
     <div class="karte"><h4>${esc(k.name || k.benutzer || '')}</h4><div class="klein-t">Benutzer ${esc(k.benutzer || '–')}${k.email ? ' · ' + esc(k.email) : ''}<br>
       ${k.rolle === 'betreiber' ? 'Betreiber des Servers' : 'Kunde'}<br>Server ${esc(a.server)} · <a href="#" onclick="swAbmelden();return false">abmelden</a></div></div>
@@ -1439,11 +1593,56 @@ function swKontoSeite() {
       <label>Neues Passwort (mind. 8 Zeichen)<input id="sw-pn" type="password" autocomplete="new-password"></label>
       <button class="haupt" style="margin-top:8px" onclick="swPasswort()">Ändern</button>
       <div class="klein-t leise">Danach ist das Konto auf allen Geräten abgemeldet.</div></div>
+    ${swSitzungenKarte()}
     <div class="karte"><h4>Meine Daten</h4><p class="klein-t">Alles, was der Server über dich speichert, als ZIP (Konto, Einwilligungen, Messwerte als CSV).</p>
       <button onclick="swMeineDaten()">⬇ Herunterladen</button></div>
-    <div class="karte"><h4>Konto löschen</h4><p class="klein-t">Löscht Konto, alle Stände, Messwerte, Bilder und Freigaben am Server. Die Daten in dieser App bleiben.</p>
+    <div class="karte"><h4>Konto löschen</h4><p class="klein-t">Dein Konto wird gesperrt und in 30 Tagen gelöscht. Bis dahin kann es der Betreiber zurückholen.
+      Danach sind Konto, alle Stände, Messwerte, Bilder und Freigaben am Server weg. Die Daten in dieser App bleiben.</p>
       <label>Passwort zur Bestätigung<input id="sw-pl" type="password" autocomplete="current-password"></label>
-      <button style="margin-top:8px" onclick="swKontoLoeschen()">🗑 Konto endgültig löschen</button></div></div>`;
+      <button style="margin-top:8px" onclick="swKontoLoeschen()">🗑 Konto löschen</button></div></div>`;
+  if (swSitz?.token !== a.token) swSitzungenLaden();
+}
+// Zustand des Kontos (Server ab Aufgabe 3): wartet auf die Freischaltung bzw. wird gelöscht – mit Knopf zum Nachfragen
+function swZustandKarte(k) {
+  const z = k.zustand;
+  if (z !== 'wartet' && z !== 'loeschung') return '';
+  const text = z === 'wartet' ? SW_FEHLER_TEXT.freischaltung
+    : `Dieses Konto wird ${swTag(k.loeschung_am) ? 'am ' + swTag(k.loeschung_am) : 'bald'} gelöscht. Der Betreiber kann es zurückholen.`;
+  return `<ul class="hinweise"><li>${esc(text)}${z === 'wartet' ? ' Bis dahin gehen nur Konto ansehen, Passwort ändern, abmelden und Konto löschen; die App am Handy geht wie bisher.' : ''}
+    <div style="margin-top:6px"><button class="klein" onclick="swStufeNeu()">↻ Beim Server nachfragen</button></div></li></ul>`;
+}
+// Meine Anmeldungen (Server ab Aufgabe 3): jedes Gerät mit eigener Anmeldung; „Alle anderen abmelden“ beendet alle außer diesem.
+// swSitz gehört zur Anmeldung (token), damit nach einem Wechsel des Kontos neu geladen wird. Älterer Server ohne Liste (404): ruhiger Satz.
+let swSitz = null;     // { token, laedt } | { token, liste } | { token, fehlt } | { token, fehler }
+async function swSitzungenLaden() {
+  const token = swKonto().token;
+  swSitz = { token, laedt: true };
+  let neu;
+  try { const j = await swAbruf('/api/app/sitzungen'); neu = { token, liste: Array.isArray(j.sitzungen) ? j.sitzungen : [] }; }
+  catch (e) { neu = { token, ...(e.status === 404 ? { fehlt: true } : { fehler: e.message }) }; }
+  if (swSitz?.token === token) swSitz = neu;
+  if (ansicht === 'stockwaage' && swAnsicht === 'konto') render();
+}
+function swSitzungenKarte() {
+  const s = swSitz, liste = s?.liste || [], andere = liste.filter(x => !x.diese).length;
+  const zeit = unix => Number(unix) > 0 ? swZeit(Number(unix) * 1000) : '–';
+  const inhalt = !s || s.laedt ? '<p class="leise klein-t">Lade …</p>'
+    : s.fehlt ? '<p class="klein-t leise">Dieser Server zeigt die Anmeldungen noch nicht an.</p>'
+    : s.fehler ? `<p class="klein-t leise">Liste gerade nicht abrufbar: ${esc(s.fehler)}</p>`
+    : tabelle(['Gerät', 'angemeldet seit', 'zuletzt'], liste.map(x => [x.diese ? '<b>dieses Gerät</b>' : 'anderes Gerät', zeit(x.erstellt),
+      Number(x.zuletzt) > 0 ? swVor(Number(x.zuletzt) * 1000) : '–']));
+  return `<div class="karte"><h4>Meine Anmeldungen</h4>${inhalt}
+    ${andere ? `<button style="margin-top:8px" onclick="swAndereAbmelden()">Alle anderen abmelden</button>` : ''}
+    <div class="klein-t leise">Jedes Handy und jeder Browser, mit dem du dich angemeldet hast. Kennst du eine Anmeldung nicht: alle anderen abmelden und das Passwort ändern.</div></div>`;
+}
+async function swAndereAbmelden() {
+  if (!confirm('Alle anderen Anmeldungen beenden? Dieses Handy bleibt angemeldet.')) return;
+  try {
+    const j = await swAbruf('/api/app/sitzungen/abmelden', { method: 'POST' });
+    const n = Number(j.beendet) || 0;
+    alert(n === 1 ? '1 andere Anmeldung beendet.' : `${n} andere Anmeldungen beendet.`);
+  } catch (e) { alert('Nicht abgemeldet: ' + e.message); }
+  await swSitzungenLaden();
 }
 // Karte „Deine Stufe“: Name, bis, Quelle in Worten, Ablauf-Hinweis, eigener Server mit Lizenz
 function swStufeKarte(a) {
@@ -1479,7 +1678,8 @@ function swEinstiegSeite(a) {
       <p class="klein-t leise">Mit der Anmeldung gilt die <a href="#" onclick="swDatenschutz();return false">Datenschutzerklärung</a> des Servers.</p>
       <button class="haupt" style="margin-top:10px" onclick="swAnmelden()">Anmelden</button></div>
     <div class="karte" id="sw-reg"${regDa ? '' : ' hidden'}><h4>Registrieren</h4>
-      <p class="klein-t leise">Noch kein Konto? Selbst anlegen: registrieren – 30 Tage Pro zum Probieren. Die Server-Adresse oben gilt auch hier.</p>
+      <p class="klein-t leise">Noch kein Konto? Selbst anlegen: registrieren – 30 Tage Pro zum Probieren. Ein neues Konto schaltet der Betreiber
+        frei, die 30 Tage beginnen dann. Die Server-Adresse oben gilt auch hier.</p>
       <label>Benutzername<input id="sw-rb" value="${esc(r.benutzer || '')}" autocomplete="username" autocapitalize="none"></label>
       <label>E-Mail<input id="sw-re" type="email" value="${esc(r.email || '')}" autocomplete="email"></label>
       <label>Passwort (mind. 10 Zeichen)<input id="sw-rpw" type="password" autocomplete="new-password"></label>
@@ -1509,16 +1709,21 @@ const swMeineDaten = () => swDatei('/api/app/meine-daten', `stockwaage-${swKonto
 async function swKontoLoeschen() {
   const pw = $('#sw-pl').value;
   if (!pw) { swFehler = 'Bitte das Passwort eingeben.'; swSchloss = null; return render(); }
-  if (!confirm('Konto und alle Daten am Server wirklich endgültig löschen? Das lässt sich nicht rückgängig machen.')) return;
-  try { await swAbruf('/api/app/konto-loeschen', { method: 'POST', body: JSON.stringify({ passwort: pw }) }); }
+  if (!confirm('Konto wirklich löschen? Es wird sofort gesperrt und in 30 Tagen mit allen Daten am Server gelöscht. Bis dahin kann es der Betreiber zurückholen.')) return;
+  let j;
+  try { j = await swAbruf('/api/app/konto-loeschen', { method: 'POST', body: JSON.stringify({ passwort: pw }) }); }
   catch (e) { swFehlerVon(e); return render(); }
-  swKontoSetzen({ server: swKonto().server }); satVergessen(false); swAnsicht = 'liste'; swStaende = null; swFehler = ''; swSchloss = null; render();
+  // Server ab Aufgabe 3: loeschung_am = Tag der endgültigen Löschung; älterer Server oder wartendes Konto (sofort): gleich gelöscht
+  const am = !j.sofort && swTag(j.loeschung_am);
+  swKontoSetzen({ server: swKonto().server }); satVergessen(false); swAnsicht = 'liste'; swStaende = null; swSitz = null; swSchloss = 'hinweis';
+  swFehler = am ? `Dein Konto ist gesperrt und wird am ${am} gelöscht. Bis dahin kann es der Betreiber zurückholen.` : 'Dein Konto ist gelöscht.';
+  render();
 }
 
 // Betreiber: Konten verwalten, Karte ein/aus und Unschärfe, Auswertung der geteilten Daten
 function swBetriebSeite() {
   const b = swBetrieb;
-  main().innerHTML = kopf('Betrieb', swZurueck()) + swFehlerZeile() + (b == null ? '<p class="leise">Lade …</p>' : `
+  main().innerHTML = kopf('Betrieb', swZurueck()) + swFehlerZeile() + (b == null ? (swGeladen.betrieb && swFehler ? '' : '<p class="leise">Lade …</p>') : `
     <div class="raster">
       <div class="karte"><h4>Neues Kundenkonto</h4>
         <label>Benutzername<input id="sw-kb" autocapitalize="none"></label><label>Name<input id="sw-kn"></label><label>E-Mail<input id="sw-ke" type="email"></label>
@@ -1526,7 +1731,7 @@ function swBetriebSeite() {
         <div class="klein-t leise">Das Passwort wird einmal angezeigt – dem Kunden weitergeben, er ändert es dann selbst.</div></div>
       <div class="karte"><h4>Karte</h4>
         <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="sw-ka" style="width:auto" ${b.karte.aktiv ? 'checked' : ''}> Karte für Teilnehmer freigeben</label>
-        <label>Unschärfe der Lage (m, 50–5000)<input id="sw-ku" type="number" min="50" max="5000" step="50" value="${b.karte.unschaerfe_m}"></label>
+        <label>Unschärfe der Lage (m, 50–5000)<input id="sw-ku" type="number" min="50" max="5000" step="50" value="${esc(b.karte.unschaerfe_m)}"></label>
         <button style="margin-top:8px" onclick="swKarteEinst()">Speichern</button>
         <div class="klein-t leise">Jeder Stand wird fest um 60–100 % dieses Werts verschoben angezeigt.</div></div>
       <div class="karte"><h4>Auswertung</h4><p class="klein-t">Nur Stände, deren Besitzer „Sensordaten“ oder „Ertragsdaten“ erlaubt haben – ohne Namen, Stand-Nummer und Standort.</p>
@@ -1545,12 +1750,12 @@ function swBetriebSeite() {
     </div>
     <h3>Konten</h3>` + tabelle(['Benutzer', 'Name', 'Rolle', 'Stände', 'Satellit', 'Seit', ''], b.kunden.map(x => [
       esc(x.benutzer) + (x.gesperrt ? ' ' + marke('gesperrt', 'rot') : ''), esc(x.name || '') + (x.email ? `<div class="klein-t leise">${esc(x.email)}</div>` : ''),
-      x.rolle === 'betreiber' ? 'Betreiber' : 'Kunde', x.staende, swSatKunde(b.satellit, x.id), x.angelegt ? fmtD(new Date(x.angelegt).toISOString().slice(0, 10)) : '',
+      x.rolle === 'betreiber' ? 'Betreiber' : 'Kunde', esc(x.staende), swSatKunde(b.satellit, x.id), x.angelegt ? fmtD(new Date(x.angelegt).toISOString().slice(0, 10)) : '',
       x.id === swKonto().konto?.id ? '<span class="leise klein-t">du</span>' :
-        `<button class="klein" onclick="swKundeTun(${x.id},'passwort')">🔑 neues Passwort</button>
-         <button class="klein" onclick="swKundeTun(${x.id},'${x.gesperrt ? 'freigeben' : 'sperren'}')">${x.gesperrt ? '🔓 freigeben' : '🔒 sperren'}</button>
-         <button class="klein" onclick="swKundeTun(${x.id},'loeschen')">🗑</button>`])));
-  if (b == null) swNeuLaden(swBetriebLaden);
+        `<button class="klein" onclick="swKundeTun(${Number(x.id)},'passwort')">🔑 neues Passwort</button>
+         <button class="klein" onclick="swKundeTun(${Number(x.id)},${jsText(x.gesperrt ? 'freigeben' : 'sperren')})">${x.gesperrt ? '🔓 freigeben' : '🔒 sperren'}</button>
+         <button class="klein" onclick="swKundeTun(${Number(x.id)},'loeschen')">🗑</button>`])));
+  if (b == null) swEinmal('betrieb', swBetriebLaden);
 }
 async function swBetriebLaden() {
   swBetrieb = { kunden: (await swAbruf('/api/app/betrieb/kunden')).kunden, karte: await swAbruf('/api/app/betrieb/karte'),
@@ -1566,25 +1771,25 @@ function swSatKarte(d) {
   const v = d.verbrauch || {}, s = d.standplaetze || {}, proz = Math.round((v.anteil || 0) * 100);
   const [j, m] = String(v.monat || '').split('-');
   return `<div class="karte"><h4>Satellit</h4>
-    <div class="klein-t">Verbrauch ${m ? +m + '/' + j : ''}: ${zahl(v.pu || 0, 0)} PU von ${zahl(v.pu_monat || 0, 0)} (${proz} %), ${zahl(v.abfragen || 0)} Abfragen</div>
+    <div class="klein-t">Verbrauch ${m ? esc(+m + '/' + j) : ''}: ${zahl(v.pu || 0, 0)} PU von ${zahl(v.pu_monat || 0, 0)} (${esc(proz)} %), ${zahl(v.abfragen || 0)} Abfragen</div>
     <div class="klein-t">Stufe: ${esc(SW_SAT_STUFE[d.stufe] || d.stufe || '–')}</div>
     ${v.voll ? `<div class="klein-t rot">Kontingent erschöpft gemeldet</div>` : ''}
-    <div class="klein-t">Standplätze: ${s.gesamt || 0} gesamt · ${s.geschichte || 0} in Geschichte · ${s.fertig || 0} fertig · ${s.wartet || 0} wartet${s.fehler ? ` · ${s.fehler} Fehler` : ''}</div>
+    <div class="klein-t">Standplätze: ${esc(s.gesamt || 0)} gesamt · ${esc(s.geschichte || 0)} in Geschichte · ${esc(s.fertig || 0)} fertig · ${esc(s.wartet || 0)} wartet${s.fehler ? ` · ${esc(s.fehler)} Fehler` : ''}</div>
     ${(d.fehler || []).length ? `<ul class="hinweise klein-t">${d.fehler.slice(0, 5).map(f => `<li>${swZeit(f.zeit)}: ${esc(f.text)}</li>`).join('')}</ul>` : ''}
     <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" style="width:auto" ${d.sentinel1 ? 'checked' : ''} onchange="swSatS1(this.checked)"> Sentinel-1 (Radar) nutzen</label>
     ${swSatS1Felder(d.s1)}
     ${(d.liste || []).length ? tabelle(['Benutzer', 'Status', 'Radius', 'Geschichte bis', ''], d.liste.map(x => [esc(x.benutzer || '–'),
-      esc(SW_SAT_STATUS[x.status] || x.status), x.r_km + ' km', x.geschichte_bis ? fmtD(x.geschichte_bis) : '–',
-      `<button class="klein" onclick="swSatGeschichte(${x.nr})">Geschichte neu</button>`])) : '<div class="klein-t leise">Noch keine Standplätze gemeldet.</div>'}
+      esc(SW_SAT_STATUS[x.status] || x.status), esc(x.r_km) + ' km', x.geschichte_bis ? esc(fmtD(x.geschichte_bis)) : '–',
+      `<button class="klein" onclick="swSatGeschichte(${Number(x.nr)})">Geschichte neu</button>`])) : '<div class="klein-t leise">Noch keine Standplätze gemeldet.</div>'}
   </div>`;
 }
 // Zelle in der Konten-Tabelle: Grenze (Standplätze) und Geschichte-Jahre je Kunde
 function swSatKunde(d, id) {
   const k = d?.kunden?.find(x => x.id === id);
   if (!k) return '–';
-  return `<label class="klein-t">Standplätze<input type="number" min="0" max="100" step="1" style="width:60px" value="${k.grenze}" onchange="swSatGrenze(${id},this.value)"></label>
-    <label class="klein-t">Jahre<input type="number" min="0" max="5" step="1" style="width:50px" value="${k.geschichte_jahre}" onchange="swSatJahre(${id},this.value)"></label>
-    <span class="klein-t leise">${k.anzahl} gemeldet</span>`;
+  return `<label class="klein-t">Standplätze<input type="number" min="0" max="100" step="1" style="width:60px" value="${esc(k.grenze)}" onchange="swSatGrenze(${Number(id)},this.value)"></label>
+    <label class="klein-t">Jahre<input type="number" min="0" max="5" step="1" style="width:50px" value="${esc(k.geschichte_jahre)}" onchange="swSatJahre(${Number(id)},this.value)"></label>
+    <span class="klein-t leise">${esc(k.anzahl)} gemeldet</span>`;
 }
 const swSatKundeSetzen = (id, wert) => swNeuLaden(async () => { await swAbruf(`/api/app/betrieb/kunde/${id}/satellit`, { method: 'POST', body: JSON.stringify(wert) }); await swBetriebLaden(); });
 // Nur ganze Zahlen ab 0 senden; leer oder ungültig → nichts senden, Hinweis, der bisherige Wert bleibt (leer ≠ 0)
@@ -1601,13 +1806,13 @@ function swSatS1(an) {
 // Sentinel-1 sparen (Betreiber): jede Einstellung kann die Zahl der Radarbilder nur senken; Standard = alles wie geplant
 function swSatS1Felder(s) {
   if (!s) return '';
-  const wahl = (n, opt) => `<select onchange="swSatS1Setzen('${n}',this.value)">${opt.map(([w, t]) => `<option value="${w}"${s[n] === w ? ' selected' : ''}>${t}</option>`).join('')}</select>`;
+  const wahl = (n, opt) => `<select onchange="swSatS1Setzen(${jsText(n)},this.value)">${opt.map(([w, t]) => `<option value="${w}"${s[n] === w ? ' selected' : ''}>${t}</option>`).join('')}</select>`;
   return `<details class="klein-t"><summary>Sentinel-1 sparen</summary>
     <label>Bahn ${wahl('s1_bahn', [['alle', 'alle Überflüge'], ['eine', 'nur eine Bahnrichtung']])}</label>
     <div class="leise">Eine Bahnrichtung: etwa halb so viele Bilder, die Radarwerte sind besser vergleichbar.</div>
-    <label>Höchstens <input type="number" min="0" max="1000" step="1" style="width:70px" value="${s.s1_max_jahr}" onchange="swSatS1Setzen('s1_max_jahr',this.value)"> Bilder je Standplatz und Jahr</label>
+    <label>Höchstens <input type="number" min="0" max="1000" step="1" style="width:70px" value="${esc(s.s1_max_jahr)}" onchange="swSatS1Setzen('s1_max_jahr',this.value)"> Bilder je Standplatz und Jahr</label>
     <div class="leise">0 = unbegrenzt; nur gespeicherte Bilder zählen, Fehlversuche nicht.</div>
-    <label>Geschichte <input type="number" min="0" max="5" step="1" style="width:50px" value="${s.s1_jahre}" onchange="swSatS1Setzen('s1_jahre',this.value)"> Jahre</label>
+    <label>Geschichte <input type="number" min="0" max="5" step="1" style="width:50px" value="${esc(s.s1_jahre)}" onchange="swSatS1Setzen('s1_jahre',this.value)"> Jahre</label>
     <div class="leise">Wie viele vergangene Saisonen Radar bekommen; die laufende Saison immer.</div>
     <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" style="width:auto" ${s.s1_nur_mahdsaison ? 'checked' : ''} onchange="swSatS1Setzen('s1_nur_mahdsaison',this.checked)"> Lücken nur Mai–September füllen</label>
     <label>Schnitte bestätigen ${wahl('s1_bestaetigung', [['alle', 'alle'], ['unscharf', 'nur unscharfe']])}</label>
@@ -1668,7 +1873,7 @@ async function swNachweiseSuchen() {
     const n = (await swAbruf('/api/app/betrieb/nachweise', { method: 'POST', body: JSON.stringify({ benutzer: $('#sw-nb').value.trim(), email: $('#sw-ne').value.trim() }) })).nachweise;
     const d = ms => ms ? fmtD(new Date(ms).toISOString().slice(0, 10)) : '–';
     ziel.innerHTML = n.length ? tabelle(['Freigabe', 'Fassung', 'erteilt', 'widerrufen', 'Konto gelöscht', 'aufbewahrt bis'],
-      n.map(x => [esc(x.stufe), x.version, d(x.erteilt), d(x.widerrufen), d(x.geloescht), d(x.aufbewahren_bis)])) : '<p class="leise">Keine Nachweise zu diesen Angaben.</p>';
+      n.map(x => [esc(x.stufe), esc(x.version), d(x.erteilt), d(x.widerrufen), d(x.geloescht), d(x.aufbewahren_bis)])) : '<p class="leise">Keine Nachweise zu diesen Angaben.</p>';
   } catch (e) { ziel.textContent = e.message; }
 }
 
@@ -1683,13 +1888,13 @@ function swTrachtKarten(d) {
   const r = t.rangliste, mit = (r?.voelker || []).filter(v => v.summe_kg != null);
   const k = [];
   if (t.ernte) k.push(`<div class="karte" style="border-left:4px solid #b45309"><h4>🍯 Tracht klingt ab – Ernte prüfen</h4>
-    <div class="klein-t">Seit ${fmtD(t.ernte.trachtende)} kaum noch Zunahme (bester Tag davor ${swKg(t.ernte.bester_tag_kg)}, zusammen ${swKg(t.ernte.summe_kg)} je Volk in 3 Wochen).
+    <div class="klein-t">Seit ${esc(fmtD(t.ernte.trachtende))} kaum noch Zunahme (bester Tag davor ${swKg(t.ernte.bester_tag_kg)}, zusammen ${swKg(t.ernte.summe_kg)} je Volk in 3 Wochen).
       Eine Aufgabe „Ernte prüfen“ ist angelegt.</div></div>`);
   k.push(kurve('Tracht je Tag (Stand, Mittel je Volk)', (t.tage || []).map(x => ({ datum: x.tag, wert: x.eintrag_kg })), '#3d8b40', 'kg'));
-  if (mit.length) k.push(`<div class="karte"><h4>🏆 Rangliste ${fmtD(r.von)}–${fmtD(r.bis)}</h4>
+  if (mit.length) k.push(`<div class="karte"><h4>🏆 Rangliste ${esc(fmtD(r.von))}–${esc(fmtD(r.bis))}</h4>
     <div class="klein-t leise">Tageseinträge (abends minus morgens) zusammengezählt, Tage mit Eingriff ausgelassen. Standmittel ${swKg(r.stand_mittel_kg)}.</div>
     ${tabelle(['Waage', 'Volk', 'Zunahme', 'zum Stand', 'nachts'], mit.map(v => { const vo = swVolkVon(swStandAktiv, v.volk); return [
-      `<b>${v.volk}</b>`, vo ? esc(vo.name) : '–', swKg(v.summe_kg), marke(swKg(v.abweichung_kg), v.abweichung_kg < -0.5 ? 'rot' : v.abweichung_kg > 0.5 ? 'gruen' : ''),
+      `<b>${esc(v.volk)}</b>`, vo ? esc(vo.name) : '–', swKg(v.summe_kg), marke(swKg(v.abweichung_kg), v.abweichung_kg < -0.5 ? 'rot' : v.abweichung_kg > 0.5 ? 'gruen' : ''),
       v.nacht_kg != null ? swKg(v.nacht_kg, 2) : '–']; }))}</div>`);
   k.push(`<div class="karte"><h4>📅 Jahresvergleich</h4>${swJahre && swJahre.stand === swStandAktiv ? swJahreSvg(swJahre.jahre)
     : `<button onclick="swJahreLaden()">Gewichtskurven der letzten Jahre laden</button>`}
@@ -1714,7 +1919,7 @@ function swJahreSvg(jahre) {
     ${mit.map((j, i) => `<polyline fill="none" stroke="${FARBEN[i % 4]}" stroke-width="${j === mit[mit.length - 1] ? 2.4 : 1.4}" points="${j.tage.map(t => x(t.tag) + ',' + y(t.kg)).join(' ')}"/>`).join('')}
     <text x="12" y="14" font-size="9" fill="#7a6f5a">${zahl(hi, 1)} kg</text><text x="12" y="88" font-size="9" fill="#7a6f5a">${zahl(lo, 1)}</text>
     ${['Jän', 'Apr', 'Jul', 'Okt'].map((m, i) => `<text x="${x(mm(i * 3 + 1))}" y="106" font-size="9" fill="#7a6f5a">${m}</text>`).join('')}</svg>
-    <div class="klein-t">${mit.map((j, i) => `<span style="color:${FARBEN[i % 4]}">■</span> ${j.jahr}`).join(' &nbsp; ')}</div>`;
+    <div class="klein-t">${mit.map((j, i) => `<span style="color:${FARBEN[i % 4]}">■</span> ${esc(j.jahr)}`).join(' &nbsp; ')}</div>`;
 }
 function swAkkuKarte(d) {
   const a = d.akkus;
@@ -1723,11 +1928,11 @@ function swAkkuKarte(d) {
   const zeile = (name, wert, zeit, extra, warn) => [name, warn ? marke(wert, 'rot') : wert, zeit ? swVor(zeit * 1000) : '–', extra || ''];
   const zeilen = [];
   if (a.master) zeilen.push(zeile('Master', a.master.akku_v != null ? zahl(a.master.akku_v, 2) + ' V' : '–', a.master.zeit, a.master.lastabwurf ? 'Lastabwurf' : '', a.master.warnung));
-  for (const s of a.slaves) zeilen.push(zeile(`Waage ${s.volk}`, s.spannung_v != null ? zahl(s.spannung_v, 2) + ' V' : '–', s.zeit, `${s.messungen} Messungen${s.fehlrunden ? `, <b>${s.fehlrunden} fehlen</b>` : ''}`, s.warnung));
-  for (const k of a.knoten) zeilen.push(zeile(`${k.art} ${k.knoten}`, k.akku_mv != null ? zahl(k.akku_mv / 1000, 2) + ' V' : k.akku_prozent != null ? k.akku_prozent + ' %' : '–', k.zeit, `${k.messungen} Messungen`, k.warnung));
-  for (const m of a.module) zeilen.push(zeile(`Rähmchen-Modul Volk ${m.volk}`, m.funk ? zahl(m.akku_mv / 1000, 2) + ' V' : 'Kabel', m.zeit, '', m.warnung));
+  for (const s of a.slaves) zeilen.push(zeile(`Waage ${esc(s.volk)}`, s.spannung_v != null ? zahl(s.spannung_v, 2) + ' V' : '–', s.zeit, `${esc(s.messungen)} Messungen${s.fehlrunden ? `, <b>${esc(s.fehlrunden)} fehlen</b>` : ''}`, s.warnung));
+  for (const k of a.knoten) zeilen.push(zeile(`${esc(k.art)} ${esc(k.knoten)}`, k.akku_mv != null ? zahl(k.akku_mv / 1000, 2) + ' V' : k.akku_prozent != null ? esc(k.akku_prozent) + ' %' : '–', k.zeit, `${esc(k.messungen)} Messungen`, k.warnung));
+  for (const m of a.module) zeilen.push(zeile(`Rähmchen-Modul Volk ${esc(m.volk)}`, m.funk ? zahl(m.akku_mv / 1000, 2) + ' V' : 'Kabel', m.zeit, '', m.warnung));
   if (!zeilen.length) return '';
-  return `<div class="karte" style="margin-top:12px${a.warnungen && winter ? ';border-left:4px solid #b42318' : ''}"><h4>🔋 Akku und Funk (7 Tage)${a.warnungen ? ` · <span class="rot-t">${a.warnungen} prüfen</span>` : ''}</h4>
+  return `<div class="karte" style="margin-top:12px${a.warnungen && winter ? ';border-left:4px solid #b42318' : ''}"><h4>🔋 Akku und Funk (7 Tage)${a.warnungen ? ` · <span class="rot-t">${esc(a.warnungen)} prüfen</span>` : ''}</h4>
     ${tabelle(['Gerät', 'Akku', 'zuletzt', ''], zeilen)}
     <div class="klein-t leise">Rot: Spannung unter 11,8 V (Waagen) bzw. 3,55 V / 20 % (Funk-Knoten, Module) oder länger als einen Tag nichts gehört.
       „fehlen“: weniger Messungen als die Waage mit den meisten – der Slave hat Runden verpasst (Funk, Strom).${winter ? ' Vor dem Winter schwache Akkus laden oder tauschen.' : ''}</div></div>`;
@@ -1744,7 +1949,7 @@ function swErnteAufgabe(stand, ernte, name) {
   speichern();
 }
 async function swErntePruefen(staende) {
-  for (const s of staende || []) {
+  for (const s of (staende || []).filter(s => !s.archiv)) {          // ein Archiv hat keine laufende Tracht
     try { const t = await swAbruf(`/api/app/stand/${s.stand}/tracht?tage=7`); swErnteAufgabe(s.stand, t.ernte, s.name || 'Stand ' + s.stand); } catch {}
   }
 }
@@ -1778,11 +1983,13 @@ async function swZusLaden() {
 function swMeldungenSeite() {
   const z = swZus;
   const kopfHtml = kopf('Meldungen', swZurueck() + `<button onclick="swPush()">🔔 Push ein/aus/testen</button>`);
-  if (!z) { main().innerHTML = kopfHtml + '<p class="leise">Lade …</p>'; swZusLaden(); return; }
+  // je Öffnen einmal: vorhandenes Browser-Abo am Server wieder anmelden (Satz nur, wenn es nicht geht)
+  if (!swGeladen.push) { swGeladen.push = true; swPushAnmelden().then(s => { if (s !== 'ok' && s !== 'aus' && ansicht === 'stockwaage' && swAnsicht === 'meldungen') render(); }).catch(() => {}); }
+  if (!z) { main().innerHTML = kopfHtml + '<p class="leise">Lade …</p>'; if (!swGeladen.zus) { swGeladen.zus = true; swZusLaden(); } return; }
   const md = s => { const [m, t] = String(s || '').split('-'); return `${Number(t)}.${Number(m)}.`; };
   const opt = (liste, wert) => liste.map(([v, l]) => `<option value="${v}" ${String(v) === String(wert) ? 'selected' : ''}>${l}</option>`).join('');
   const alle = [[1, 'jeden Tag'], [2, 'alle 2 Tage'], [3, 'alle 3 Tage'], [7, 'jede Woche']];
-  main().innerHTML = kopfHtml + swFehlerZeile() +
+  main().innerHTML = kopfHtml + swFehlerZeile() + (swPushHinweis ? `<ul class="hinweise"><li>🔔 ${esc(swPushHinweis)}</li></ul>` : '') +
     `<div class="karte"><h4>Was kommt wann</h4><div class="klein-t">
       <b>Alarme</b> (Schwarm, Umsturz, Diebstahl, Räuberei …) kommen immer sofort aufs Handy.<br>
       <b>Hinweise</b> (Futter knapp, Flugloch verengt, Summen verändert, Akku …) kommen sofort – oder gesammelt in der Zusammenfassung, siehe unten.<br>
@@ -1820,7 +2027,7 @@ async function swZusTest() {
 // Neigung gegen die Senkrechte; mit Bezug („Jetzt ist sie waagrecht“, mit der Wasserwaage geprüft) die Abweichung davon.
 const SW_LAGE_FARBE = { 'waagrecht': 'gruen', 'leicht schief': 'gelb', 'schief': 'rot' };
 function swLageText(l) {
-  return `${marke(zahl(l.gesamt_grad, 1) + '°', SW_LAGE_FARBE[l.bewertung] || '')} ${esc(l.bewertung)} · ${l.mm_auf_50cm} mm auf 50 cm`;
+  return `${marke(zahl(l.gesamt_grad, 1) + '°', SW_LAGE_FARBE[l.bewertung] || '')} ${esc(l.bewertung)} · ${esc(l.mm_auf_50cm)} mm auf 50 cm`;
 }
 function swLageKarte(d) {
   const w = (d.lage || []).filter(x => x.gesamt_grad != null);
@@ -1828,7 +2035,7 @@ function swLageKarte(d) {
   const schief = w.filter(x => x.bewertung !== 'waagrecht').length;
   return `<div class="karte" style="margin-top:12px"><h4>📐 Steht die Waage waagrecht?${schief ? ` · <span class="rot-t">${schief} prüfen</span>` : ''}</h4>
     ${tabelle(['Waage', 'Volk', 'Neigung', 'Bezug', 'gemessen'], w.map(x => { const v = swVolkVon(swStandAktiv, x.volk); return [
-      `<b>${x.volk}</b>`, v ? esc(v.name) : '–', swLageText(x), x.bezug ? 'mit Wasserwaage' : '<span class="leise">Platine flach angenommen</span>',
+      `<b>${esc(x.volk)}</b>`, v ? esc(v.name) : '–', swLageText(x), x.bezug ? 'mit Wasserwaage' : '<span class="leise">Platine flach angenommen</span>',
       swVor(x.zeit * 1000)]; }))}
     <div class="klein-t leise">Aus dem Lagesensor auf der Platine, stündlich bzw. sofort bei Änderung. Bis 0,5° gilt als waagrecht.
       Genau wird es mit Bezug: Waage einmal mit der Wasserwaage ausrichten und beim Volk „Jetzt ist sie waagrecht“ drücken.</div></div>`;
@@ -1839,10 +2046,10 @@ function swLageVolk(l, stand, nr) {
     <div style="font-size:1.1em">${swLageText(l)}</div>
     <div class="klein-t">Platine: um die Querachse${achse(l.kipp_x_grad, 'vorne höher', 'hinten höher')}, um die Längsachse${achse(l.kipp_y_grad, 'links höher', 'rechts höher')}
       ${l.bezug ? '· gegen den Bezug (Wasserwaage)' : '· Platine flach angenommen'} · ${swVor(l.zeit * 1000)}</div>
-    <div class="zeile" style="margin-top:6px"><button class="klein" onclick="swLageBezug('${stand}',${nr},false)">Jetzt ist sie waagrecht (Wasserwaage)</button>
-      ${l.bezug ? `<button class="klein" onclick="swLageBezug('${stand}',${nr},true)">Bezug löschen</button>` : ''}</div>
+    ${swNurLesen(stand) ? '' : `<div class="zeile" style="margin-top:6px"><button class="klein" onclick="swLageBezug(${jsText(stand)},${Number(nr)},false)">Jetzt ist sie waagrecht (Wasserwaage)</button>
+      ${l.bezug ? `<button class="klein" onclick="swLageBezug(${jsText(stand)},${Number(nr)},true)">Bezug löschen</button>` : ''}</div>
     <div class="klein-t leise">„Vorne/hinten, links/rechts“ bezieht sich auf die Platine im Gehäuse; welche Seite der Beute das ist, hängt vom Einbau ab.
-      Der Bezug gilt ab dem letzten Messwert – vorher die Waage ausrichten und eine Runde (bis 15 min) warten.</div></div>`;
+      Der Bezug gilt ab dem letzten Messwert – vorher die Waage ausrichten und eine Runde (bis 15 min) warten.</div>`}</div>`;
 }
 async function swLageBezug(stand, nr, loeschen) {
   if (!loeschen && !confirm('Steht die Waage jetzt genau waagrecht (mit der Wasserwaage geprüft) und ist seit dem Ausrichten eine Messrunde vergangen?')) return;

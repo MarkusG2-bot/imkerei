@@ -59,7 +59,8 @@ function bestandsbuchPdf() {
 
 // ---------- Verlaufskurven je Volk ----------
 function kurve(titel, punkte, farbe, einheit, abNull) {
-  punkte = punkte.filter(p => p.wert != null && p.datum).sort((a, b) => a.datum.localeCompare(b.datum));
+  // datum kann vom Stockwaage-Server kommen: als Text vergleichen, angezeigt nur über fmtD (maskiert, F-37)
+  punkte = punkte.filter(p => p.wert != null && p.datum).sort((a, b) => String(a.datum).localeCompare(String(b.datum)));
   if (punkte.length < 2) return '';
   const t = p => new Date(p.datum).getTime(), t0 = t(punkte[0]), t1 = t(punkte[punkte.length - 1]), werte = punkte.map(p => p.wert);
   let lo = abNull ? 0 : Math.min(...werte), hi = Math.max(...werte); if (hi === lo) hi = lo + 1;
