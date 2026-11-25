@@ -98,6 +98,58 @@ async function gsSpei(lat, lon, stichtag) {
   });
 }
 
+// SPEI30-Tagesreihe einer Saison für die Nachblüte im Zeitraffer (Spec 7.7.3): 1.3. bis 30.9. bzw. gestern (das frühere).
+// → { tage: { 'MM-TT': Zahl }, ende: letzter Tag mit Zahl } | null. Nur im Arbeitsspeicher (nie localStorage), je Lage und Jahr;
+// auch null-Ergebnisse. Ruft quelleAbruf direkt (nicht gsAbruf): beachtet eine gesetzte GeoSphere-Sperre,
+// setzt sie selbst nur bei 429 – ein Zeitüberlauf der großen Abfrage darf nicht das ganze Wetter der App sperren.
+// Eintrag je Lage und Jahr: { ende, p } (abgefragtes Ende und Versprechen – ein laufender Abruf wird geteilt) oder nach einem
+// Fehler ohne 429 { nichtVor } (5 Minuten Pause nur für diesen Schlüssel). Ändert sich das Ende (gestern), wird neu geholt.
+// Höchstens GS_SPEI_MAX Einträge, der älteste fliegt raus.
+const GS_SPEI_REIHEN = new Map();
+const GS_SPEI_MAX = 6, GS_SPEI_PAUSE = 5 * 60e3;
+async function gsSpeiReihe(lat, lon, jahr) {
+  const j = Number(jahr);
+  if (!Number.isInteger(j)) return null;
+  const gestern = iso(new Date(Date.now() - 864e5)), ende = `${j}-09-30` < gestern ? `${j}-09-30` : gestern;
+  if (ende < `${j}-03-01`) return null;
+  const key = k3(lat, lon) + '-' + j, alt = GS_SPEI_REIHEN.get(key);
+  if (alt?.nichtVor != null && Date.now() < alt.nichtVor) return null;
+  if (alt?.p && alt.ende === ende) return alt.p;
+  let sperre = 0;
+  try { sperre = +localStorage.getItem(GS_SPERRE) || 0; } catch (e) {}
+  if (sperre > Date.now()) return null;
+  // neu ablegen (hinten = jüngster), dann auf höchstens GS_SPEI_MAX kürzen
+  const gsSpeiAblegen = (eintrag) => {
+    GS_SPEI_REIHEN.delete(key); GS_SPEI_REIHEN.set(key, eintrag);
+    while (GS_SPEI_REIHEN.size > GS_SPEI_MAX) GS_SPEI_REIHEN.delete(GS_SPEI_REIHEN.keys().next().value);
+  };
+  const eintrag = { ende };
+  eintrag.p = (async () => {
+    try {
+      const r = gsReihe(await quelleAbruf(`${GS}historical/winfore-v2-1d-1km?lat_lon=${lat},${lon}&parameters=SPEI30&start=${j}-03-01&end=${ende}&output_format=geojson`));
+      const tage = {};
+      let letzt = null;
+      (r.zeiten || []).forEach((z, i) => {
+        const v = r.p.SPEI30?.[i], d = String(z).slice(0, 10);
+        if (typeof v !== 'number' || !Number.isFinite(v) || d.slice(0, 4) !== String(j)) return;
+        tage[d.slice(5)] = v;
+        if (letzt == null || d.slice(5) > letzt) letzt = d.slice(5);
+      });
+      return letzt == null ? null : { tage, ende: letzt };
+    } catch (e) {
+      // 429: Sperre für alle GeoSphere-Abrufe (wie gsAbruf); sonst nur für diesen Schlüssel eine Pause im Arbeitsspeicher
+      if (e?.status === 429) try { localStorage.setItem(GS_SPERRE, String(Date.now() + 3600e3)); } catch (x) {}
+      if (GS_SPEI_REIHEN.get(key) === eintrag) {
+        if (e?.status === 429) GS_SPEI_REIHEN.delete(key);
+        else gsSpeiAblegen({ nichtVor: Date.now() + GS_SPEI_PAUSE });
+      }
+      return null;
+    }
+  })();
+  gsSpeiAblegen(eintrag);
+  return eintrag.p;
+}
+
 // GeoSphere-Stundenvorhersage (AROME 1 km), Parameternamen laut Metadaten des Dienstes.
 const NWP_PARAM = { t: '2t', regen: 'tp', u: '10u', v: '10v', boe: '10fg', strahlung: 'ssrd', sonne: 'sund' };
 

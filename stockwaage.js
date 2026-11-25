@@ -334,10 +334,13 @@ function swHolenSeite() {
 
 // ---------- Volk-Frage: welches Volk steht auf Waage Nr. 1 (Master)? ----------
 // Nach dem Holen und beim ersten Öffnen eines Stands, dessen Master noch keinem Volk zugeordnet ist. Einmal je Stand
-// (db.einstellungen.swVolkGefragt[stand], gemerkt bei Antwort oder „Später“). Ohne aktive Völker in der App keine Frage.
+// (db.einstellungen.swVolkGefragt[stand], gemerkt schon beim ersten Zeigen – Spec E2 3.3 „einmal“). Bis die App neu geladen
+// wird, bleibt die Frage trotzdem stehen (swVolkJetzt), damit sie beim nächsten Zeichnen nicht verschwindet. Ohne aktive Völker keine Frage.
+const swVolkJetzt = {};
 function swVolkFrage(stand) {
   const aktiv = db.voelker.filter(v => v.status !== 'aufgelöst');
-  if (!stand || swNurLesen(stand) || db.einstellungen.swVolkGefragt?.[stand] || swVolkVon(stand, 1) || !aktiv.length) return '';
+  if (!stand || swNurLesen(stand) || (db.einstellungen.swVolkGefragt?.[stand] && !swVolkJetzt[stand]) || swVolkVon(stand, 1) || !aktiv.length) return '';
+  if (!swVolkJetzt[stand]) { swVolkJetzt[stand] = true; swVolkMerken(stand); speichern(); }
   return `<div class="karte" style="max-width:520px;margin:12px 0"><h4>Welches Volk steht auf dieser Waage?</h4>
     <div class="klein-t leise">Waage Nr. 1 (Master) dieses Stands. Weitere Waagen ordnest du am Stand unter „Völker“ zu.</div>
     <div class="zeile" style="margin-top:8px"><select onchange="swVolkAntwort(${jsText(stand)},this.value)"><option value="">– Volk wählen –</option>${aktiv
@@ -345,8 +348,8 @@ function swVolkFrage(stand) {
       <button onclick="swVolkSpaeter(${jsText(stand)})">Später</button></div></div>`;
 }
 const swVolkMerken = stand => { (db.einstellungen.swVolkGefragt ||= {})[stand] = true; };
-function swVolkAntwort(stand, volkId) { if (!volkId) return; swVolkMerken(stand); swZuordnen(stand, 1, volkId); }
-function swVolkSpaeter(stand) { swVolkMerken(stand); speichern(); render(); }
+function swVolkAntwort(stand, volkId) { if (!volkId) return; delete swVolkJetzt[stand]; swVolkMerken(stand); swZuordnen(stand, 1, volkId); }
+function swVolkSpaeter(stand) { delete swVolkJetzt[stand]; swVolkMerken(stand); speichern(); render(); }
 
 // ---------- Stufe: Schlösser und Ablauf-Leiste (stufe.js liefert Stand, Namen und Hinweis) ----------
 // Reicht die Stufe? Eigener Server: alles frei (Max für alle). Noch nie vom Server gehört (gerade angemeldet, noch nicht geladen):
@@ -396,6 +399,7 @@ async function swAnmelden() {
   try {
     const j = await swAbruf('/api/anmelden', { method: 'POST', body: JSON.stringify({ benutzer: benutzer || null, passwort: pw }) });
     swKontoSetzen({ server, benutzer, token: j.token, konto: j.konto }); swReg = null; swFehler = ''; swSchloss = null; swStaende = null;
+    if (typeof satFlaechenVergessen === 'function') satFlaechenVergessen();   // Flächen-Antworten eines früheren Kontos nie weiter nutzen
     swAnsicht = swZustand() === 'wartet' ? 'konto' : 'liste';       // wartet auf die Freischaltung: gleich der Satz auf Konto & Stufe
     swPushHinweis = ''; swPushAnmelden().catch(() => {});            // vorhandenes Browser-Abo an die neue Anmeldung hängen (einmal)
   } catch (e) {
@@ -423,6 +427,7 @@ async function swRegistrieren() {
     // neuer Server: Konto wartet auf die Freischaltung durch den Betreiber (wartet:true bzw. konto.zustand)
     const wartet = j.wartet === true || j.konto?.zustand === 'wartet';
     swKontoSetzen({ server, benutzer, token: j.token, konto: wartet ? { ...(j.konto || {}), zustand: 'wartet' } : j.konto });
+    if (typeof satFlaechenVergessen === 'function') satFlaechenVergessen();   // Flächen-Antworten eines früheren Kontos nie weiter nutzen
     // Stufe samt Lizenz (eigener Server) gleich aus ich – die Registrier-Antwort kennt keine Lizenz; geht das nicht, ihre Stufe
     try { const i = await swAbruf('/api/app/ich'); stufeMerken(i.stufe, i.lizenz); if (i.konto) swKontoSetzen({ ...swKonto(), konto: i.konto }); } catch { stufeMerken(j.stufe); }
     swReg = null; swFehler = ''; swSchloss = null; swStaende = null; swAnsicht = swZustand() === 'wartet' ? 'konto' : 'liste';
@@ -1167,10 +1172,27 @@ function swVolkSeite() {
 }
 
 // ---------- Sensor-Erweiterungen je Volk (Server: lib/erweiterungen.js) ----------
+const swTagKurz = t => esc(String(t ?? '').slice(8, 10) + '.' + String(t ?? '').slice(5, 7) + '.');
+// Tabelle der Karte Flugloch-Zähler: höchstens die letzten 7 Tage, neuester zuerst. Hat einer davon Art-Zahlen der neuen
+// Zählleiste (arten), kommen „Drohnen“ und „nicht bestimmt“ dazu; sonst bleibt die Tabelle wie bei der alten Leiste.
+// Alle Zellen fertig maskiert (esc/Number). hinweis: unsicherer Hinweis auf sehr lange Bienen, sonst ''.
+function flugTabelle(tage) {
+  const gezeigt = (tage || []).slice(-7), mitArt = gezeigt.some(x => x.arten && typeof x.arten === 'object');
+  const zahlOk = v => v == null || v === '' ? NaN : Number(v);
+  const prozent = v => { const n = zahlOk(v); return Number.isFinite(n) ? Math.round(n) + ' %' : '–'; };
+  const kopf = ['Tag', 'hinein', 'hinaus', 'Bilanz', ...(mitArt ? ['Drohnen', 'nicht bestimmt'] : [])];
+  const zeilen = gezeigt.slice().reverse().map(x => [swTagKurz(x.tag), esc(x.hinein), esc(x.hinaus),
+    marke((x.bilanz > 0 ? '+' : '') + x.bilanz, x.hinaus >= 500 && x.hinaus - x.hinein > 0.3 * x.hinaus ? 'rot' : ''),
+    ...(mitArt ? [prozent(x.arten?.drohnProzent), prozent(x.arten?.unbestimmtProzent)] : [])]);
+  const lang = gezeigt.map(x => [x.tag, zahlOk(x.arten?.sehrLang)]).filter(([, n]) => Number.isFinite(n) && n > 0)
+    .map(([t, n]) => `${swTagKurz(t)} ${Math.round(n)} ×`);
+  return { kopf, zeilen, hinweis: lang.length ? `sehr lange Biene (vielleicht Königin): ${lang.join(' · ')} – unsicher` : '' };
+}
+
 // Jede Karte erscheint nur, wenn es dazu Daten gibt – ohne Sensor fehlt sie einfach.
 function swErweiterungen(x) {
   const k = [], nur = swNurLesen(swStandAktiv);                     // Archiv: nur ansehen (keine Flugloch-Befehle, kein Mindestgewicht)
-  const tagKurz = t => esc(String(t ?? '').slice(8, 10) + '.' + String(t ?? '').slice(5, 7) + '.');
+  const tagKurz = swTagKurz;
   if (x.lage) k.push(swLageVolk(x.lage, swStandAktiv, swVolkAktiv));
   if (x.traube) {
     const j = x.traube.jetzt, n = j.temps.length;
@@ -1187,14 +1209,15 @@ function swErweiterungen(x) {
     k.push(kurve(`CO₂ im Stock – jetzt ${esc(j.ppm)} ppm`, x.co2.tage.map(t => ({ datum: t.tag, wert: t.mittel })), '#556b2f', 'ppm'));
   }
   if (x.flug) {
-    const t = x.flug.tage, l = t[t.length - 1];
+    const t = x.flug.tage, l = t[t.length - 1], ft = flugTabelle(t);
     k.push(`<div class="karte"><h4>🐝 Flugloch-Zähler</h4>
       <div class="klein-t">Heute ${esc(l.hinein)} hinein · ${esc(l.hinaus)} hinaus · Bilanz ${l.bilanz > 0 ? '+' : ''}${esc(l.bilanz)}</div>
       ${l.gassen ? `<div class="klein-t leise">${esc(l.gassen)} Gassen · ${esc(l.doppelt || 0)} × zwei Bienen erkannt${l.sonne != null ? ` · Sonne im Sensor ${esc(l.sonne)} %` : ''}</div>` : ''}
       ${l.gestoerteGassen ? `<div class="klein-t rot-t">${esc(l.gestoerteGassen)} ${l.gestoerteGassen === 1 ? 'Gasse' : 'Gassen'} gestört – reinigen (Biene sitzt, Schmutz, Propolis)</div>`
         : l.gestoert ? '<div class="klein-t rot-t">Lichtschranke gestört (verschmutzt?)</div>' : ''}
-      ${tabelle(['Tag', 'hinein', 'hinaus', 'Bilanz'], t.slice(-7).reverse().map(x => [tagKurz(x.tag), esc(x.hinein), esc(x.hinaus),
-        marke((x.bilanz > 0 ? '+' : '') + x.bilanz, x.hinaus >= 500 && x.hinaus - x.hinein > 0.3 * x.hinaus ? 'rot' : '')]))}</div>`);
+      ${tabelle(ft.kopf, ft.zeilen)}
+      ${ft.hinweis ? `<div class="klein-t">${ft.hinweis}</div>` : ''}
+      ${ft.kopf.length > 4 ? '<div class="klein-t leise">Art aus der geschätzten Körperlänge – Schätzung, keine Zählung nach Augenschein.</div>' : ''}</div>`);
   }
   if (x.flugloch) {
     const f = x.flugloch, eng = [1, 2, 3, 5].includes(f.zustand);   // 4 = blockiert
@@ -1219,7 +1242,7 @@ function swErweiterungen(x) {
     const f = x.futter;
     k.push(`<div class="karte"><h4>🍯 Futter (Winter)</h4>
       <div class="klein-t">Verbrauch ${esc(f.verbrauch_g_tag)} g/Tag · Gewicht nachts ${zahl(f.aktuell_kg, 1)} kg${f.reicht_tage != null
-        ? ` · reicht etwa <b class="${f.reicht_tage < 21 ? 'rot-t' : ''}">${esc(Math.max(0, f.reicht_tage))} Tage (bis ${esc(fmtD(f.reicht_bis))})</b>` : ''}</div>
+        ? ` · reicht etwa <b class="${f.reicht_tage < 21 ? 'rot-t' : ''}">${esc(Math.max(0, f.reicht_tage))} Tage (bis ${fmtD(f.reicht_bis)})</b>` : ''}</div>
       ${nur ? (f.mindest_kg != null ? `<div class="klein-t">Gewicht ohne Futter: ${esc(f.mindest_kg)} kg</div>` : '') : `<div class="zeile" style="margin-top:6px"><label style="flex:1">Gewicht ohne Futter (Beute + Volk + leere Waben), kg
         <input id="sw-mindest" type="number" step="0.5" min="0" value="${esc(f.mindest_kg ?? '')}" placeholder="z. B. 22"></label>
         <button onclick="swMindest()">Speichern</button></div>
@@ -1652,7 +1675,7 @@ function swStufeKarte(a) {
     ${bis || q ? `<div class="klein-t">${esc([bis, q].filter(Boolean).join(' · '))}</div>` : ''}
     ${s.hinweis_ablauf && datum ? `<ul class="hinweise" style="margin-top:8px"><li>${esc(swAblaufText(s))}</li></ul>` : ''}
     ${s.veraltet ? '<p class="klein-t">Seit über 7 Tagen keine Antwort vom Server – bis dahin gilt Normal. Alles am Handy bleibt.</p>' : ''}
-    ${lz ? `<p class="klein-t">${lz.name ? 'Eigener Server – lizenziert für ' + esc(lz.name) : 'Eigener Server' + (lz.text ? ' – ' + esc(lz.text) : '')}
+    ${lz ? `<p class="klein-t">${lz.name ? 'Eigener Server – lizenziert für ' + esc(lz.name) : 'Eigener Server'}${lz.text ? ' – ' + esc(lz.text) : ''}
       · <a href="${esc(a.server)}/lizenz" target="_blank" rel="noopener">Lizenz</a></p>`
       : s.jetzt === 'normal' ? '<p class="klein-t leise">Mehr mit dem Server: Stockwaage koppeln – 1 Jahr Max inklusive · Betreiber fragen</p>' : ''}
     <button class="klein" style="margin-top:6px" onclick="swStufeNeu()">↻ Beim Server nachfragen</button></div>`;
@@ -1779,7 +1802,7 @@ function swSatKarte(d) {
     <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" style="width:auto" ${d.sentinel1 ? 'checked' : ''} onchange="swSatS1(this.checked)"> Sentinel-1 (Radar) nutzen</label>
     ${swSatS1Felder(d.s1)}
     ${(d.liste || []).length ? tabelle(['Benutzer', 'Status', 'Radius', 'Geschichte bis', ''], d.liste.map(x => [esc(x.benutzer || '–'),
-      esc(SW_SAT_STATUS[x.status] || x.status), esc(x.r_km) + ' km', x.geschichte_bis ? esc(fmtD(x.geschichte_bis)) : '–',
+      esc(SW_SAT_STATUS[x.status] || x.status), esc(x.r_km) + ' km', x.geschichte_bis ? fmtD(x.geschichte_bis) : '–',
       `<button class="klein" onclick="swSatGeschichte(${Number(x.nr)})">Geschichte neu</button>`])) : '<div class="klein-t leise">Noch keine Standplätze gemeldet.</div>'}
   </div>`;
 }
@@ -1888,10 +1911,10 @@ function swTrachtKarten(d) {
   const r = t.rangliste, mit = (r?.voelker || []).filter(v => v.summe_kg != null);
   const k = [];
   if (t.ernte) k.push(`<div class="karte" style="border-left:4px solid #b45309"><h4>🍯 Tracht klingt ab – Ernte prüfen</h4>
-    <div class="klein-t">Seit ${esc(fmtD(t.ernte.trachtende))} kaum noch Zunahme (bester Tag davor ${swKg(t.ernte.bester_tag_kg)}, zusammen ${swKg(t.ernte.summe_kg)} je Volk in 3 Wochen).
+    <div class="klein-t">Seit ${fmtD(t.ernte.trachtende)} kaum noch Zunahme (bester Tag davor ${swKg(t.ernte.bester_tag_kg)}, zusammen ${swKg(t.ernte.summe_kg)} je Volk in 3 Wochen).
       Eine Aufgabe „Ernte prüfen“ ist angelegt.</div></div>`);
   k.push(kurve('Tracht je Tag (Stand, Mittel je Volk)', (t.tage || []).map(x => ({ datum: x.tag, wert: x.eintrag_kg })), '#3d8b40', 'kg'));
-  if (mit.length) k.push(`<div class="karte"><h4>🏆 Rangliste ${esc(fmtD(r.von))}–${esc(fmtD(r.bis))}</h4>
+  if (mit.length) k.push(`<div class="karte"><h4>🏆 Rangliste ${fmtD(r.von)}–${fmtD(r.bis)}</h4>
     <div class="klein-t leise">Tageseinträge (abends minus morgens) zusammengezählt, Tage mit Eingriff ausgelassen. Standmittel ${swKg(r.stand_mittel_kg)}.</div>
     ${tabelle(['Waage', 'Volk', 'Zunahme', 'zum Stand', 'nachts'], mit.map(v => { const vo = swVolkVon(swStandAktiv, v.volk); return [
       `<b>${esc(v.volk)}</b>`, vo ? esc(vo.name) : '–', swKg(v.summe_kg), marke(swKg(v.abweichung_kg), v.abweichung_kg < -0.5 ? 'rot' : v.abweichung_kg > 0.5 ? 'gruen' : ''),

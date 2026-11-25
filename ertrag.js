@@ -106,9 +106,11 @@ async function invekosItems(id, bbox, beiSeite, { zeit } = {}) {
   }
 }
 // Alle Schläge, deren Mitte im Flugradius liegt; liefert Fläche je Kulturart, den AMA-Code je Kulturart,
-// alle Flächen für die Karte (flaechen) und davon die Trachtflächen (nektarFlaechen, dieselben Objekte)
-async function felderHolen(s, jahr, r, info) {
-  const id = await invekosId(jahr); if (!id) throw new Error('Für ' + jahr + ' gibt es noch keine Felddaten');
+// alle Flächen für die Karte (flaechen) und davon die Trachtflächen (nektarFlaechen, dieselben Objekte).
+// id: genau diese Collection (sonst die des Jahres). Je Fläche amaId wie am Server (geo_id, sonst fs_kennung, leer → null)
+// und amaGeo (Nummer kommt aus geo_id).
+async function felderHolen(s, jahr, r, info, id = null) {
+  id ??= await invekosId(jahr); if (!id) throw new Error('Für ' + jahr + ' gibt es noch keine Felddaten');
   const dLat = r / 111.32, kx = Math.cos(s.lat * Math.PI / 180), dLon = dLat / kx;
   const bbox = [s.lon - dLon, s.lat - dLat, s.lon + dLon, s.lat + dLat].map(x => x.toFixed(5)).join(',');
   const kulturen = {}, codes = {}, nektarFlaechen = [], flaechen = [];
@@ -119,11 +121,15 @@ async function felderHolen(s, jahr, r, info) {
     for (const f of features) {
       const g = f.geometry; if (!g) continue;
       const [x, y] = mitte(g);
-      if (((y - s.lat) * 111.32) ** 2 + ((x - s.lon) * 111.32 * kx) ** 2 > r * r) continue;
+      const d2 = ((y - s.lat) * 111.32) ** 2 + ((x - s.lon) * 111.32 * kx) ** 2;
+      if (d2 > r * r) continue;
       const name = f.properties.snar_bezeichnung || 'unbekannt', ha = f.properties.sl_flaeche_brutto_ha || 0, code = f.properties.snar_code ?? null;
       kulturen[name] = (kulturen[name] || 0) + ha;
       if (code != null) codes[name] = code;
-      const gr = feldGruppe(name, code), n = { g, key: gr.key, gruppe: gr.name, name, ha, code, tracht: gr.tracht };
+      const gr = feldGruppe(name, code), n = { g, key: gr.key, gruppe: gr.name, name, ha, code, tracht: gr.tracht, km: Math.sqrt(d2) };   // km: Standplatz → Feldmitte
+      const p = f.properties, roh = p.geo_id ?? p.fs_kennung, zahlId = roh == null || roh === '' ? NaN : Number(roh);
+      n.amaId = Number.isFinite(zahlId) ? zahlId : null;
+      n.amaGeo = p.geo_id != null && p.geo_id !== '' && n.amaId != null;
       flaechen.push(n); if (n.tracht) nektarFlaechen.push(n);
     }
   });
@@ -144,9 +150,10 @@ async function lseHolen(s, jahr, r, nektarFlaechen) {
       for (const f of features) {
         const g = f.geometry; if (!g || f.properties.ref_art !== 'LSE_FL') continue;
         const m = mitte(g);
-        if (((m[1] - s.lat) * 111.32) ** 2 + ((m[0] - s.lon) * 111.32 * kx) ** 2 > r * r) continue;
+        const d2 = ((m[1] - s.lat) * 111.32) ** 2 + ((m[0] - s.lon) * 111.32 * kx) ** 2;
+        if (d2 > r * r) continue;
         if (hecken.some(polygone => polygone.some(ringe => punktInRingen(m, ringe)))) continue;
-        liste.push({ g, gruppe: gr[1], key: gr[0], name: LSE_NAME, ha: flaecheHa(g), code: null, tracht: true });
+        liste.push({ g, gruppe: gr[1], key: gr[0], name: LSE_NAME, ha: flaecheHa(g), code: null, tracht: true, km: Math.sqrt(d2) });
       }
     }, { zeit: 20000 });
     return liste;
@@ -194,11 +201,27 @@ async function trockenheitHolen(s, jahr) {
 // Wenig Speicher verstärkt die Trockenheit (× 1,3), viel Speicher puffert sie (× 0,7); in nassen Jahren (f ≥ 1) bleibt f
 const BODEN_GEWICHT = { gering: 1.3, mittel: 1, hoch: 0.7 };
 function bodenFaktor(f, klasse) { return f >= 1 ? f : Math.max(0.3, 1 - (1 - f) * (BODEN_GEWICHT[klasse] ?? 1)); }
+// ---------- Entfernung zum Stock: weite Felder zählen weniger (Flugenergie und Flugzeit, Faustregel) ----------
+// Bis 500 m zählt ein Feld voll, dann gleichmäßig fallend auf den Randwert bei 3 km. Die Kurve hängt an 3 km, nicht am Flugradius.
+const ENTF_NAH = 0.5, ENTF_WEIT = 3, ENTF_STANDARD = 0.5;
+// Randwert 0,1 … 1 (einstellungen.entfRand, unter ⚙ Anpassen); 1 = Entfernung nicht einrechnen; fehlt oder unlesbar → 0,5
+function entfRand() { const v = db.einstellungen.entfRand; return typeof v === 'number' && isFinite(v) ? Math.min(1, Math.max(0.1, v)) : ENTF_STANDARD; }
+// Feld ohne km (alte Daten) zählt voll
+function entfFaktor(km, rand = entfRand()) {
+  return km == null ? 1 : Math.min(1, Math.max(rand, 1 - (1 - rand) * (km - ENTF_NAH) / (ENTF_WEIT - ENTF_NAH)));
+}
 // Flächengewichtetes Mittel über die Flächen einer Trachtgruppe; Fläche ohne Bodenangabe zählt als mittel, keine Fläche → f
-function gruppenFaktor(flaechen, key, f) {
-  let ha = 0, summe = 0;
-  for (const n of flaechen) if (n.key === key) { ha += n.ha; summe += n.ha * bodenFaktor(f, n.boden ?? 'mittel'); }
+// mitEntf: je Fläche zusätzlich × Entfernungsfaktor
+function gruppenFaktor(flaechen, key, f, mitEntf = true) {
+  const rand = entfRand(); let ha = 0, summe = 0;
+  for (const n of flaechen) if (n.key === key) { ha += n.ha; summe += n.ha * bodenFaktor(f, n.boden ?? 'mittel') * (mitEntf ? entfFaktor(n.km, rand) : 1); }
   return ha > 0 ? summe / ha : f;
+}
+// Mittlere Entfernung (km) und mittlerer Entfernungsfaktor (fe) einer Gruppe, flächengewichtet; ohne Fläche mit km → beides null
+function gruppenEntf(flaechen, key) {
+  const rand = entfRand(); let ha = 0, km = 0, fe = 0;
+  for (const n of flaechen) if (n.key === key && n.km != null) { ha += n.ha; km += n.ha * n.km; fe += n.ha * entfFaktor(n.km, rand); }
+  return ha > 0 ? { km: km / ha, fe: fe / ha } : { km: null, fe: null };
 }
 // Setzt n.boden je Fläche (an ihrer Mitte nachgeschlagen) und liefert die Anteile nach Hektar; Bodenkarte nicht erreichbar → alle mittel, null
 async function bodenHolen(flaechen) {
@@ -241,12 +264,17 @@ function feldInfoText(n) {
   let t = `${kulturName(n.name)} · ${zahl(n.ha, 2)} ha`;
   if (n.gruppe) t += ` · ${n.gruppe}${n.tracht ? '' : ' (ohne Tracht)'}`;
   if (n.boden) t += ` · Boden: ${n.boden}`;   // Boden gibt es nur bei Trachtflächen
+  if (n.tracht && n.km != null && entfRand() < 1) t += ` · ${zahl(n.km, 1)} km, zählt ${zahl(entfFaktor(n.km) * 100, 0)} %`;
   return t;
 }
 // Kulturname im Feld erst ab Zoomstufe 15 und nur für Felder ab 0,5 ha – sonst zu voll
 const feldNameZeigen = (zoom, ha) => zoom >= 15 && ha >= 0.5;
 // feldGewaehlt: { lage, n } des angetippten Felds oder null
 let potNamen = null, feldGewaehlt = null;
+// Ebene je gezeichneter Fläche (Fläche → Leaflet-Ebene), neu gefüllt in feldEbene; der Zeitraffer stellt darüber nur den Stil um
+const feldLagen = new Map();
+// Stil einer Fläche jetzt: im Zeitraffer der Stil des gezeigten Tags, sonst die Gruppenfarbe
+function feldStilJetzt(n) { return (typeof zrStilFuer === 'function' && zrStilFuer(n)) || feldStil(n); }
 // Einstellung „Nur Trachtfelder“ – fehlt sie (alte Daten), werden alle Felder gezeigt
 const nurTrachtAktiv = () => db.einstellungen.felderAlle === false;
 // Welche Namen gerade gezeigt werden: Zoom und Größe passen, Feldmitte im sichtbaren Ausschnitt (liste: [tooltip, ha, [lat, lon]])
@@ -260,12 +288,13 @@ function feldNamen() {
 // Bei „Nur Trachtfelder“ fallen die Flächen ohne Tracht weg, ausgeblendete Gruppen (feldAus) ebenso.
 // zoomen = false: Ausschnitt bleibt (beim Umschalten in der Legende)
 function feldEbene(s, flaechen, r, zoomen = true) {
-  potEbene?.remove(); potNamen?.remove(); feldGewaehlt = null;
+  potEbene?.remove(); potNamen?.remove(); feldGewaehlt = null; feldLagen.clear();
   const namen = [], nurT = nurTrachtAktiv();
   const zeigen = flaechen.filter(n => (!nurT || n.tracht) && !feldAus.has(n.key));
   potEbene = L.layerGroup(zeigen.map(n => {
     const lage = L.geoJSON(n.g, { style: feldStil(n) }).bindTooltip(() => esc(feldInfoText(n)), { sticky: true });
     lage.on('click', () => feldWaehlen(lage, n));
+    feldLagen.set(n, lage);
     if (feldNameZeigen(99, n.ha)) { const [lon, lat] = mitte(n.g); namen.push([L.tooltip({ permanent: true, direction: 'center', className: 'feld-name', interactive: false }).setLatLng([lat, lon]).setContent(esc(kulturKurz(n.name))), n.ha, [lat, lon]]); }
     return lage;
   })).addTo(karte);
@@ -273,7 +302,7 @@ function feldEbene(s, flaechen, r, zoomen = true) {
   karte.off('zoomend moveend', feldNamen).on('zoomend moveend', feldNamen);
   if (zoomen) karte.fitBounds(L.latLng(s.lat, s.lon).toBounds(r * 2000), { maxZoom: 15 });
   feldNamen();
-  const fi = $('#feld-info'); if (fi) { fi.hidden = false; fi.textContent = 'Feld antippen: Kultur, Fläche und Gruppe erscheinen hier.'; }
+  const fi = $('#feld-info'); if (fi) { fi.hidden = false; feldInfoHinweis(fi); }
   feldLegende(flaechen);   // Legende immer aus der vollen Liste: ausgeblendete Gruppen bleiben als blasser Chip sichtbar
 }
 // ---------- Legende unter der Karte ----------
@@ -292,14 +321,19 @@ function legende(flaechen, nurTracht) {
 // Schlüssel für das onclick: nur Buchstaben, Ziffern, _ und - (die Schlüssel kommen aus festen Listen)
 const legKey = k => String(k ?? '').replace(/[^\w-]/g, '');
 // Zeichnet #feld-legende: zwei Knöpfe „Alle Felder“/„Nur Trachtfelder“, darunter je Gruppe ein Chip zum Aus- und Einblenden
+// Zeitraffer offen: seine Legende statt der Chips, der Umschalter ist ausgeblendet. Sonst Knopf „▶ Zeitraffer“ (nur mit Feldern).
 function feldLegende(flaechen) {
+  // Satz unter der Karte „<n> Weide-Treffer offen – im Zeitraffer ansehen“ (zeitraffer.js, nur außerhalb des Zeitraffers)
+  if (typeof zrWeideHinweisZeigen === 'function') zrWeideHinweisZeigen();
   const el = $('#feld-legende'); if (!el) return;
+  if (typeof zrLegendeHtml === 'function' && typeof zr !== 'undefined' && zr.an) { el.innerHTML = zrLegendeHtml(); el.hidden = false; return; }
   const nurT = nurTrachtAktiv();
+  const zrKnopf = typeof zrOeffnen === 'function' && flaechen.length ? '<button class="klein" onclick="zrOeffnen()">▶ Zeitraffer</button>' : '';
   const knopf = (an, text) => { const aktiv = nurT !== an;
     return `<button class="klein${aktiv ? ' aktiv' : ''}" aria-pressed="${aktiv}" onclick="felderAlleSetzen(${an})">${text}</button>`; };
   const chips = legende(flaechen, nurT).map(z => { const aus = feldAus.has(z.key);
     return `<button class="chip${aus ? ' aus' : ''}" aria-pressed="${!aus}" onclick="gruppeUmschalten('${legKey(z.key)}')"><span class="farbe" style="background:${esc(z.farbe)}"></span>${esc(z.name)} <span class="leise">${zahl(z.ha, 1)} ha</span></button>`; });
-  el.innerHTML = `<div class="umschalter">${knopf(true, 'Alle Felder')}${knopf(false, 'Nur Trachtfelder')}</div>`
+  el.innerHTML = `<div class="umschalter">${knopf(true, 'Alle Felder')}${knopf(false, 'Nur Trachtfelder')}${zrKnopf}</div>`
     + (chips.length ? `<div class="chips">${chips.join('')}</div>`
       : `<p class="leise klein-t">${nurT && flaechen.length ? 'Keine Trachtfelder im Flugradius – „Alle Felder“ zeigt die übrigen.' : 'Keine Felder im Flugradius.'}</p>`);
   el.hidden = false;
@@ -321,9 +355,134 @@ function gruppeUmschalten(key) {
   felderNeuZeichnen();
 }
 function feldWaehlen(lage, n) {
-  feldGewaehlt?.lage.setStyle(feldStil(feldGewaehlt.n));   // vorheriges Feld wieder in seiner Gruppenfarbe
+  feldGewaehlt?.lage.setStyle(feldStilJetzt(feldGewaehlt.n));   // vorheriges Feld wieder in seinem Stil (Gruppenfarbe bzw. Zeitraffer)
   feldGewaehlt = { lage, n }; lage.setStyle(FELD_GEWAEHLT); lage.bringToFront();
-  const fi = $('#feld-info'); if (fi) { fi.hidden = false; fi.textContent = feldInfoText(n); }
+  feldInfoSchreiben(n);
+  if (typeof zrWeideAnhalten === 'function') zrWeideAnhalten(n);   // Fläche mit Weide-Baustein im Lauf gewählt → anhalten
+}
+// Infobox unter der Karte – nur Elemente und textContent, nie HTML: Zeile 1 wie bisher, darunter die Satelliten-Zeilen
+// aus zeitraffer.js (falls geladen und vorhanden), im Zeitraffer mit der AMA-Liste des Vorjahrs „Vorjahr: “ davor.
+// Nur Texte → wie bisher ein Text (fi.textContent). Mit Weide-Bausteinen (Objekte aus zrInfoFuer): ein div.feld-info-text und
+// je Baustein ein div.zr-weide mit Text, Hinweis, Frage, Knöpfen (addEventListener, keine Daten im HTML) und Sende-Zustand.
+// Zwei Schlüssel (Text-Teil, Baustein-Teil samt zr.weideSenden): nur der geänderte Teil wird neu gebaut (Takt 250 ms).
+let feldInfoStand = null;   // { fi, text, teil, textEl, teilEl } des Element-Wegs, sonst null
+// Satz „Feld antippen …“ in die Infobox – vergisst dabei den Merker des Element-Wegs, sonst schriebe feldInfoSchreiben danach
+// in Unter-Elemente, die nicht mehr in der Seite hängen (Prüfung A4, W1). Jede Stelle, die diesen Satz schreibt, nutzt das hier.
+function feldInfoHinweis(fi = $('#feld-info')) {
+  feldInfoStand = null;
+  if (fi) fi.textContent = 'Feld antippen: Kultur, Fläche und Gruppe erscheinen hier.';
+}
+function feldInfoSchreiben(n) {
+  const fi = $('#feld-info'); if (!fi) return;
+  let zeilen = [];
+  try { if (typeof zrInfoFuer === 'function') zeilen = zrInfoFuer(n) || []; } catch { zeilen = []; }   // Fehler dort: Zeile 1 bleibt
+  fi.hidden = false;
+  const texte = zeilen.filter(z => typeof z === 'string'), bausteine = zeilen.filter(z => z && typeof z === 'object' && z.art === 'weide');
+  const text = (typeof zrVorjahrFuer === 'function' && zrVorjahrFuer(n) ? 'Vorjahr: ' : '') + feldInfoText(n)
+    + (texte.length ? '\n' + texte.join('\n') : '');
+  const senden = typeof zr !== 'undefined' ? zr.weideSenden ?? null : null;
+  const sendeText = feldInfoSendeText(n, bausteine, senden);
+  if (!bausteine.length) { feldInfoStand = null; fi.textContent = text + (sendeText ? '\n' + sendeText : ''); return; }   // Text-Weg: beide Schlüssel vergessen
+  // Drei Schlüssel: Text-Teil, Bausteine (Neubau der Knöpfe) und Sende-Zustand (nur Sperre und Status-Zeilen ändern, kein Neubau –
+  // so sind die Status-Zeilen mit role="status" schon leer da, bevor Text hineinkommt; Prüfung A6, K6)
+  const kText = JSON.stringify([text]), kTeil = JSON.stringify(bausteine), kSend = JSON.stringify([senden, sendeText]);
+  let st = feldInfoStand;
+  if (!st || st.fi !== fi) {
+    fi.textContent = '';
+    st = feldInfoStand = { fi, text: null, teil: null, send: null, textEl: document.createElement('div'), teilEl: document.createElement('div') };
+    st.textEl.className = 'feld-info-text'; st.teilEl.className = 'zr-weide-teil';
+    fi.appendChild(st.textEl); fi.appendChild(st.teilEl);
+  }
+  if (st.text !== kText) { st.textEl.textContent = text; st.text = kText; }
+  const neuBau = st.teil !== kTeil;
+  if (neuBau || st.send !== kSend) {
+    feldInfoFokusMerken();
+    if (neuBau) { feldInfoBausteine(st.teilEl, bausteine, null); st.teil = kTeil; }
+    feldInfoSendenSetzen(senden, sendeText);
+    st.send = kSend;
+    feldInfoFokusHolen(senden?.zustand === 'laeuft');
+  }
+}
+// Sende-Zustand (Fehler oder Hinweis, z. B. 409 nach dem Neu-Laden) ohne Baustein mit genau diesem Schlüssel: als eigene Zeile an
+// der Fläche zeigen – sonst sähe ihn niemand (Spec Rückmeldung 4.5 „Text zeigen“; Prüfung A5, W1). Nur im Zeitraffer, nur für
+// dieselbe Fläche (AMA-Nummer) und dasselbe Jahr. → Text oder ''
+function feldInfoSendeText(n, bausteine, senden) {
+  if (!senden || senden.zustand === 'laeuft' || !senden.text || typeof zr === 'undefined' || !zr.an) return '';
+  const [feld, jahr] = String(senden.schluessel ?? '').split('|');
+  if (n?.amaId == null || String(n.amaId) !== feld || String(zr.jahr) !== jahr) return '';
+  return bausteine.some(b => `${b.feld}|${b.jahr}|${b.hoch}|${b.tief}` === senden.schluessel) ? '' : String(senden.text);
+}
+// Baustein-Teil der Infobox neu bauen (nur createElement/textContent/addEventListener/setAttribute). Je Baustein eine leere
+// Status-Zeile (role="status"), am Ende eine für den Satz an der Fläche (feldInfoSendeText); Sperre und Texte setzt
+// feldInfoSendenSetzen. Während „Speichere …“ sind alle Weide-Knöpfe gesperrt; der Sende-Text steht nur beim passenden Baustein.
+// Bedienung mit Tastatur und Vorleser (Prüfung A4, K3; A6, K6): Knöpfe mit type="button", je Baustein role="group" mit Namen
+// (aria-labelledby auf seinen Text), gleich lautende Knöpfe mehrerer Bausteine mit aria-label samt Zeitraum. Der Fokus springt nach
+// dem Neubau bzw. nach der Sperre auf denselben Knopf (bzw. den ersten freien Knopf desselben Bausteins).
+let feldInfoKnoepfe = [], feldInfoFokus = null;   // [{ schluessel, bs, el }] der zuletzt gebauten Knöpfe; gemerkter Fokus-Schlüssel
+let feldInfoStatus = [], feldInfoStatusExtra = null;   // [{ bs, el }] Status-Zeile je Baustein; Status-Zeile für den Satz an der Fläche
+function feldInfoFokusMerken() {
+  let aktiv = null;
+  try { aktiv = typeof document !== 'undefined' ? document.activeElement ?? null : null; } catch { aktiv = null; }
+  const vorher = aktiv ? feldInfoKnoepfe.find(x => x.el === aktiv) : null;
+  if (vorher) feldInfoFokus = vorher.schluessel;
+  else if (aktiv && aktiv !== document.body) feldInfoFokus = null;   // der Fokus ist woanders → nichts zurückholen
+}
+function feldInfoFokusHolen(sperre) {
+  if (feldInfoFokus) {
+    let aktiv = null;
+    try { aktiv = typeof document !== 'undefined' ? document.activeElement ?? null : null; } catch { aktiv = null; }
+    const bs = feldInfoFokus.split('|').slice(0, 4).join('|');
+    const ziel = feldInfoKnoepfe.find(x => x.schluessel === feldInfoFokus && !x.el.disabled) ?? feldInfoKnoepfe.find(x => x.bs === bs && !x.el.disabled);
+    if (ziel && ziel.el !== aktiv && typeof ziel.el.focus === 'function') ziel.el.focus();
+  }
+  if (!sperre) feldInfoFokus = null;   // gemerkt wird nur über die Sperre hinweg
+}
+// Sende-Zustand in die gebauten Elemente: Sperre der Knöpfe, Text der Status-Zeilen (leer, wenn nichts zu sagen ist)
+function feldInfoSendenSetzen(senden, sendeText) {
+  const sperre = senden?.zustand === 'laeuft';
+  for (const k of feldInfoKnoepfe) k.el.disabled = sperre;
+  for (const s of feldInfoStatus) s.el.textContent = senden && senden.schluessel === s.bs && senden.text ? String(senden.text) : '';
+  if (feldInfoStatusExtra) feldInfoStatusExtra.textContent = sendeText ? String(sendeText) : '';
+}
+function feldInfoBausteine(teilEl, bausteine, senden) {
+  teilEl.textContent = '';
+  const p = (text, klasse) => { const e = document.createElement('p'); if (klasse) e.className = klasse; e.textContent = text; return e; };
+  const leerStatus = () => { const e = p('', 'zr-weide-status'); e.setAttribute('role', 'status'); return e; };
+  const zaehl = new Map();
+  for (const b of bausteine) for (const kn of Array.isArray(b.knoepfe) ? b.knoepfe : []) zaehl.set(kn.wort, (zaehl.get(kn.wort) ?? 0) + 1);
+  const neu = [], status = [];
+  for (const b of bausteine) {
+    const box = document.createElement('div'); box.className = 'zr-weide';
+    const bs = `${b.feld}|${b.jahr}|${b.hoch}|${b.tief}`;
+    // Name der Gruppe = Text des Bausteins (id nur aus Buchstaben, Ziffern, _ und -)
+    const tid = 'zr-weide-t-' + bs.replace(/[^\w-]/g, '-');
+    const textP = p(b.text); textP.setAttribute('id', tid);
+    box.setAttribute('role', 'group'); box.setAttribute('aria-labelledby', tid);
+    box.appendChild(textP);
+    if (b.hinweis) box.appendChild(p(b.hinweis, 'zr-weide-hinweis'));
+    if (b.frage) box.appendChild(p(b.frage));
+    const reihe = document.createElement('div'); reihe.className = 'zr-weide-knoepfe';
+    for (const kn of Array.isArray(b.knoepfe) ? b.knoepfe : []) {
+      const knopf = document.createElement('button'); knopf.className = 'klein'; knopf.setAttribute('type', 'button');
+      knopf.textContent = kn.wort;
+      if (zaehl.get(kn.wort) > 1 && typeof zrWeideMonate === 'function') knopf.setAttribute('aria-label', `${kn.wort} (${zrWeideMonate(b.hoch, b.tief)})`);
+      const antwort = kn.antwort;
+      // Promise weitergeben (zum Warten) und Ablehnungen abfangen – nie ein ungefangener Fehler aus dem Klick
+      knopf.addEventListener('click', () => {
+        if (typeof zrWeideTippen !== 'function') return undefined;
+        try { const r = zrWeideTippen(b, antwort); if (r && typeof r.catch === 'function') r.catch(() => {}); return r; } catch { return undefined; }
+      });
+      reihe.appendChild(knopf);
+      neu.push({ schluessel: bs + '|' + antwort, bs, el: knopf });
+    }
+    box.appendChild(reihe);
+    if (b.frage) box.appendChild(p('Weißt du es für diese Zeit nicht sicher – einfach offen lassen.', 'leise'));
+    const stEl = leerStatus(); box.appendChild(stEl); status.push({ bs, el: stEl });
+    teilEl.appendChild(box);
+  }
+  feldInfoStatusExtra = leerStatus(); teilEl.appendChild(feldInfoStatusExtra);
+  feldInfoKnoepfe = neu; feldInfoStatus = status;
+  feldInfoSendenSetzen(senden, '');
 }
 
 // ---------- Berechnung und Anzeige ----------
@@ -334,10 +493,13 @@ let potLauf = 0;
 function potNachladen(lauf, feld, wert) {
   if (lauf !== potLauf || !$('#pot-karte')) return false;
   potLetzt[feld] = wert; potZeigen(false);
+  if (feld === 'boden' && typeof zrBodenNeu === 'function') zrBodenNeu();   // Zeitraffer rechnet mit demselben Boden wie Zeile 1
   return true;
 }
 const ernteAm = (s, jahr) => db.ernten.filter(e => e.produkt === 'Honig' && e.datum?.startsWith(jahr) && (e.standortId || volk(e.volkId)?.standortId) === s.id).reduce((a, e) => a + (e.kg || 0), 0);
 async function potenzial(sid, jahr) {
+  // Standplatz- oder Jahr-Wechsel im Potenzial beendet den Zeitraffer; scheitert das neue Potenzial, kommt die alte Karte wieder
+  const zrWar = typeof zrBeenden === 'function' && zrBeenden(false);
   const lauf = ++potLauf, s = standort(sid), info = $('#tracht-info'), r = flugradius();
   if (!s || !hatKoord(s)) return;
   const tk = $('#tracht-karte'); if (tk) tk.innerHTML = trachtKachel(s);
@@ -346,11 +508,12 @@ async function potenzial(sid, jahr) {
   const jahre = invekosJahre();
   jahr = String(jahr || await invekosNeuestes() || '');
   if (lauf !== potLauf) return;   // inzwischen neuer Lauf: nichts mehr anzeigen
+  if (!jahr && zrWar) felderNeuZeichnen();
   if (!jahr) return info.innerHTML = '<p class="leer">Die Felddaten der AMA sind gerade nicht erreichbar (keine Internetverbindung?).</p>';
   let felder, wetter;
   try {
     [felder, wetter] = await Promise.all([felderHolen(s, jahr, r, meldung), trockenheitHolen(s, +jahr).catch(() => null)]);
-  } catch (e) { if (lauf !== potLauf) return; return info.innerHTML = `<p class="leer">Felder konnten nicht geladen werden (${esc(e.message)}). Bei großem Flugradius dauert es länger – später nochmal versuchen.</p>`; }
+  } catch (e) { if (lauf !== potLauf) return; if (zrWar) felderNeuZeichnen(); return info.innerHTML = `<p class="leer">Felder konnten nicht geladen werden (${esc(e.message)}). Bei großem Flugradius dauert es länger – später nochmal versuchen.</p>`; }
   if (lauf !== potLauf) return;
   meldung('Lade Landschaftselemente …');
   const lse = await lseHolen(s, jahr, r, felder.nektarFlaechen);
@@ -393,19 +556,22 @@ function potRechnen(s, felder, wetter, r, sat = null) {
   // Nektarfaktor je Gruppe: Trockenheit, je Fläche angepasst an den Boden-Wasserspeicher
   const f = wetter?.faktor ?? 1;
   const zeilen = Object.values(gruppen).map(x => {
-    const [lo, hi] = nektarWert(x.g), z = { ...x, lo, hi, min: x.ha * lo, max: x.ha * hi, fb: gruppenFaktor(felder.nektarFlaechen, x.g[0], f) };
+    const [lo, hi] = nektarWert(x.g), z = { ...x, lo, hi, min: x.ha * lo, max: x.ha * hi, fb: gruppenFaktor(felder.nektarFlaechen, x.g[0], f),
+      fbOhne: gruppenFaktor(felder.nektarFlaechen, x.g[0], f, false), ...gruppenEntf(felder.nektarFlaechen, x.g[0]) };   // fbOhne: ohne Entfernung; km, fe: Mittel der Gruppe
     const wf = sat?.wiesenfaktor?.[x.g[0]]?.faktor;   // Wiesen- bzw. Futterfaktor (Spec 8b), der Server liefert ihn nur für Mahd-Gruppen mit Nektar
-    if (typeof wf === 'number') { z.fb *= wf; z.wf = wf; }
+    if (z.km != null && z.fbOhne > 0) z.fe = z.fb / z.fbOhne;   // „zählt X %“ = echte Minderung (bei Trockenheit zählt der Boden je Feld mit)
+    if (typeof wf === 'number') { z.fb *= wf; z.fbOhne *= wf; z.wf = wf; }
     return z;
   }).sort((a, b) => b.max - a.max);
   const min = zeilen.reduce((a, z) => a + z.min * z.fb, 0), max = zeilen.reduce((a, z) => a + z.max * z.fb, 0);
+  const ohneMin = zeilen.reduce((a, z) => a + z.min * z.fbOhne, 0), ohneMax = zeilen.reduce((a, z) => a + z.max * z.fbOhne, 0), entf = entfRand();
   // E13: flächengewichtetes Mittel der angewandten Wiesen- und Futterfaktoren
   const mitWf = zeilen.filter(z => z.wf != null), wfHa = mitWf.reduce((a, z) => a + z.ha, 0);
   const wiesenfaktor = wfHa > 0 ? Math.round(mitWf.reduce((a, z) => a + z.ha * z.wf, 0) / wfHa * 100) / 100 : null;
   const voelker = s.id ? db.voelker.filter(v => v.standortId === s.id && v.status !== 'aufgelöst').length : 0;
   // Alle Völker im Flugradius (deine eingeschlossen): eigene Angabe oder Schätzung aus der Völkerdichte
   const schaetzung = Math.round(voelkerdichte() * Math.PI * r * r), umkreis = Math.max(voelker, s.voelkerUmkreis ?? schaetzung, 1);
-  return { zeilen, rest, min, max, f, voelker, schaetzung, umkreis, wiesenfaktor };
+  return { zeilen, rest, min, max, ohneMin, ohneMax, entf, f, voelker, schaetzung, umkreis, wiesenfaktor };
 }
 // Kachel unter dem Potenzial: gespeicherte Trachtkarte oder Knopf zum Laden (OpenStreetMap). Braucht trachtInfo aus zusatz.js (zur Laufzeit).
 function trachtKachel(s) {
@@ -416,8 +582,8 @@ function trachtKachel(s) {
 function potZeigen(neueKarte) {
   const { sid, jahr, r, felder, wetter, jahre, boden, wald, sat = null, wt = null } = potLetzt, s = standort(sid), info = $('#tracht-info');
   if (!s || !info) return;
-  const { zeilen, rest, min, max, f, voelker, schaetzung, umkreis, wiesenfaktor } = potRechnen(s, felder, wetter, r, sat), mitte = (min + max) / 2;
-  (s.potenzial ??= {})[jahr] = { min: Math.round(min), max: Math.round(max), faktor: +f.toFixed(2), spei: wetter?.art === 'spei' ? Math.round(wetter.spei90 * 10) / 10 : null, radius: r, datum: heute(), wiesenfaktor }; speichern();
+  const { zeilen, rest, min, max, ohneMin, ohneMax, entf, f, voelker, schaetzung, umkreis, wiesenfaktor } = potRechnen(s, felder, wetter, r, sat), mitte = (min + max) / 2;
+  (s.potenzial ??= {})[jahr] = { min: Math.round(min), max: Math.round(max), faktor: +f.toFixed(2), spei: wetter?.art === 'spei' ? Math.round(wetter.spei90 * 10) / 10 : null, radius: r, datum: heute(), wiesenfaktor, entf }; speichern();   // entf: Randwert der Entfernung (fehlt bei alten Jahren = ohne Entfernung)
   // Satellit: echtes Blühfenster der Gelb-Gruppen, Wiesenzeilen (Faktor oder vorläufig); ohne Anmeldung einmal der Hinweis
   // (satHinweis ist HTML aus festen Texten, bei fehlender Stufe Pro mit Schloss – deshalb hier ohne esc)
   const SAT_GELB = ['raps', 'sonnenblume', 'phacelia'], mitSat = typeof satAktiv === 'function';
@@ -436,14 +602,16 @@ function potZeigen(neueKarte) {
     : z.g[5][0] === z.g[5][1] ? MONAT[z.g[5][0]] : `${MONAT[z.g[5][0]]}–${MONAT[z.g[5][1]]}`; };
   // Abgleich mit den eigenen Ernten an diesem Standplatz
   const vergleich = Object.entries(s.potenzial).map(([j, p]) => ({ j, p, kg: ernteAm(s, j) })).filter(x => x.kg > 0).sort((a, b) => b.j.localeCompare(a.j));
-  const anteile = vergleich.map(x => x.kg / ((x.p.min + x.p.max) / 2)), erfahrung = anteile.length ? anteile.reduce((a, b) => a + b, 0) / anteile.length : null;
+  // Nur Jahre, die mit dem jetzigen Randwert der Entfernung gerechnet sind, zählen für die Erfahrung – alte und neue Zahlen nie mischen
+  const passt = x => (x.p.entf ?? 1) === entf, entfHinweis = x => passt(x) ? '' : `<div class="leise klein-t">${(x.p.entf ?? 1) === 1 ? 'ohne' : 'mit anderer'} Entfernung gerechnet – Jahr oben wählen, dann stimmt es</div>`;
+  const anteile = vergleich.map(x => x.kg / ((x.p.min + x.p.max) / 2)), gute = anteile.filter((_, i) => passt(vergleich[i])), erfahrung = gute.length ? gute.reduce((a, b) => a + b, 0) / gute.length : null;
   // Alle Felder auf der Karte (Farbe je Gruppe, dünner Rand): Antippen zeigt die Feld-Info unter der Karte, ab Zoom 15 Kulturname im Feld
   if (neueKarte && karte && window.L) feldEbene(s, felder.flaechen, r);
   const restHa = Object.values(rest).reduce((a, b) => a + b, 0), restTop = Object.entries(rest).sort((a, b) => b[1] - a[1]).slice(0, 6);
-  info.innerHTML = `<div class="karte" id="pot-karte" style="margin-bottom:12px"><div class="kopf" style="margin-bottom:6px"><h4 style="margin:0">Trachtpotenzial ${esc(s.name)} · ${zahl(r)} km</h4>
+  info.innerHTML = `<div class="karte" id="pot-karte" style="margin-bottom:12px"><p class="leise klein-t" id="zr-hinweis" hidden></p><div class="kopf" style="margin-bottom:6px"><h4 style="margin:0">Trachtpotenzial ${esc(s.name)} · ${zahl(r)} km</h4>
       <select style="width:auto" onchange="potenzial('${sid}',this.value)">${jahre.map(j => `<option ${j === jahr ? 'selected' : ''}>${j}</option>`).join('')}</select></div>
     <div class="raster">
-      <div class="karte kachel"><b>${zahl(min, 0)}–${zahl(max, 0)} kg</b>Honigpotenzial im Flugradius</div>
+      <div class="karte kachel"><b>${zahl(min, 0)}–${zahl(max, 0)} kg</b>Honigpotenzial im Flugradius${entf < 1 && ohneMax > max ?`<div class="leise klein-t">Entfernung eingerechnet (ohne: ${zahl(ohneMin, 0)}–${zahl(ohneMax, 0)} kg)</div>` : ''}</div>
       <div class="karte kachel"><b>${zahl(min / umkreis, 0)}–${zahl(max / umkreis, 0)} kg</b>je Volk, geteilt auf ${zahl(umkreis, 0)} Völker im Umkreis (davon ${voelker} deine)
         <label class="klein-t" style="display:flex;gap:6px;align-items:center;margin-top:6px">Völker im Umkreis <input type="number" min="1" step="1" value="${s.voelkerUmkreis ?? ''}" placeholder="${schaetzung}" onchange="umkreisSetzen(this.value)" style="width:80px"></label>
         <span class="leise klein-t">${s.voelkerUmkreis ? 'deine Angabe' : `Schätzung aus ${zahl(voelkerdichte())} Völkern je km² – trag die Zahl ein, wenn du sie z. B. von der Ortsgruppe kennst`}</span></div>
@@ -452,7 +620,7 @@ function potZeigen(neueKarte) {
       : wetter ? `<ul class="hinweise" style="margin-top:10px"><li class="${wetter.anteil < 0.7 ? 'rot' : wetter.anteil < 0.9 ? '' : 'gruen'}">Niederschlag ${fmtD(wetter.von)} bis ${fmtD(wetter.bis)}: <b>${zahl(wetter.jetzt, 0)} mm</b> = <b>${zahl(wetter.anteil * 100, 0)} %</b> des Mittels der ${wetter.jahre} Jahre davor (${zahl(wetter.mittel, 0)} mm) → Nektarfaktor <b>${zahl(wetter.faktor, 2)}</b>${wetter.anteil < 0.7 ? ' – deutlich zu trocken' : wetter.anteil > 1.2 ? ' – nasser als üblich' : ''}.</li></ul>`
       : '<p class="leise klein-t">Weder Dürreindex noch Niederschlagsdaten erreichbar – ohne Trockenheitsfaktor gerechnet.</p>'}
     <h4 style="margin-top:12px">Trachtflächen laut AMA ${jahr}</h4>` +
-    tabelle(['Tracht', 'Fläche', 'Blüte', 'Richtwert', 'Potenzial'], zeilen.map(z => [`<b>${esc(z.g[1])}</b><div class="leise klein-t">${esc([...z.namen].join(', ').toLowerCase())}</div>`, zahl(z.ha, 1) + ' ha',
+    tabelle(['Tracht', 'Fläche', 'Blüte', 'Richtwert', 'Potenzial'], zeilen.map(z => [`<b>${esc(z.g[1])}</b><div class="leise klein-t">${esc([...z.namen].join(', ').toLowerCase())}</div>`, zahl(z.ha, 1) + ' ha' + (z.fe != null && entf < 1 ? `<div class="leise klein-t" style="white-space:nowrap">Ø ${zahl(z.km, 1)} km → zählt ${zahl(z.fe * 100, 0)} %</div>` : ''),
       blueteText(z), `${z.lo}–${z.hi} kg/ha`, `${zahl(z.min * z.fb, 0)}–${zahl(z.max * z.fb, 0)} kg`])) +
     `${hinweise.length ? `<ul class="hinweise" style="margin-top:10px">${hinweise.join('')}</ul>` : ''}
     ${mitSat ? (satAktiv() && !satStufeFehlt() ? satKachel(sat, sid, r) : `<p class="leise klein-t">${satHinweis()}.</p>`) : ''}
@@ -460,9 +628,10 @@ function potZeigen(neueKarte) {
     ${felder.nektarFlaechen.length ? `<p class="leise klein-t">${boden === undefined ? 'Bodenkarte wird geladen …' : bodenText(boden)}</p>` : ''}
     ${wald ? `<p class="leise klein-t">${waldText(wald)}</p>` : ''}
     <p class="klein-t">Ohne nennenswerten Nektar: ${zahl(restHa, 0)} ha${restTop.length ? ` (${restTop.map(([n, ha]) => `${n.toLowerCase()} ${zahl(ha, 0)} ha`).join(', ')} …)` : ''}. Auf der Karte sind alle Felder eingezeichnet, Farben siehe Legende.</p>
-    ${swTracht(s, jahr)}${vergleich.length ? '<h4>Abgleich mit deinen Ernten an diesem Standplatz</h4>' + tabelle(['Jahr', 'Potenzial', 'Deine Ernte', 'Anteil'], vergleich.map((x, i) => [x.j, `${zahl(x.p.min, 0)}–${zahl(x.p.max, 0)} kg`, zahl(x.kg, 1) + ' kg', zahl(anteile[i] * 100, 0) + ' %']))
+    ${swTracht(s, jahr)}${vergleich.length ? '<h4>Abgleich mit deinen Ernten an diesem Standplatz</h4>' + tabelle(['Jahr', 'Potenzial', 'Deine Ernte', 'Anteil'], vergleich.map((x, i) => [x.j, `${zahl(x.p.min, 0)}–${zahl(x.p.max, 0)} kg${entfHinweis(x)}`, zahl(x.kg, 1) + ' kg', zahl(anteile[i] * 100, 0) + ' %']))
       : '<p class="leise klein-t">Sobald Honigernten mit diesem Standplatz eingetragen sind, vergleicht die App sie mit dem Potenzial des jeweiligen Jahres (Jahr oben wählen und berechnen) und schätzt daraus deinen Ertrag.</p>'}
-    <p class="leise klein-t">So ist gerechnet: Fläche je Kultur × Honig-Richtwert je Hektar × Nektarfaktor aus der Trockenheit (Dürreindex SPEI, sonst Niederschlag), je Fläche angepasst an den Wasserspeicher des Bodens. Die Richtwerte sind Faustzahlen aus der Literatur und schwanken stark nach Sorte, Boden und Jahr – unter ⚙ Anpassen kannst du sie ändern. Das Potenzial ist die Menge, die die Flächen bestenfalls liefern; was die Völker selbst brauchen und was fremde Völker holen, ist nicht abgezogen. Wald (Honigtau), Gärten und Straßenbäume sind nicht enthalten${wald ? ' – der Waldanteil steht oben nur zur Einordnung, dazu die Trachtkarte' : ''}. INVEKOS Schläge ${jahr} (CC BY 4.0). ${QUELLEN}.${sat ? ' ' + satQuelle(sat) + '.' : ''}</p></div>`;
+    <p class="leise klein-t">So ist gerechnet: Fläche je Kultur × Honig-Richtwert je Hektar × Nektarfaktor aus der Trockenheit (Dürreindex SPEI, sonst Niederschlag), je Fläche angepasst an den Wasserspeicher des Bodens.${entf < 1 ? ` Weit entfernte Felder zählen weniger (bis 500 m voll, bei 3 km ${zahl(entf * 100, 0)} % – Faustregel für Flugenergie und Flugzeit, einstellbar unter ⚙ Anpassen).` : ''} Die Richtwerte sind Faustzahlen aus der Literatur und schwanken stark nach Sorte, Boden und Jahr – unter ⚙ Anpassen kannst du sie ändern. Das Potenzial ist die Menge, die die Flächen bestenfalls liefern; was die Völker selbst brauchen und was fremde Völker holen, ist nicht abgezogen. Wald (Honigtau), Gärten und Straßenbäume sind nicht enthalten${wald ? ' – der Waldanteil steht oben nur zur Einordnung, dazu die Trachtkarte' : ''}. INVEKOS Schläge ${jahr} (CC BY 4.0). ${QUELLEN}.${sat ? ' ' + satQuelle(sat) + '.' : ''}</p></div>`;
+  if (typeof zrHinweis === 'function') zrHinweis();   // Satz über der Tabelle, wenn der Zeitraffer ein anderes Jahr zeigt
 }
 
 // ---------- Richtwerte unter „Anpassen“ ----------
@@ -471,9 +640,18 @@ function nektarSetzen(k, i, v) {
   if (w[1] < w[0]) w[1] = w[0];
   (db.einstellungen.nektar ??= {})[k] = w; speichern(); render();
 }
+// Eingabe in Prozent (10–100); leer oder unlesbar → zurück auf den Standard
+function entfSetzen(v) {
+  const p = reZahl(v);
+  if (p == null || !isFinite(p)) delete db.einstellungen.entfRand; else db.einstellungen.entfRand = Math.min(1, Math.max(0.1, p / 100));
+  speichern(); render();
+}
 function nektarHtml() {
   return `<div class="karte"><h4>Honig-Richtwerte je Hektar (Trachtpotenzial)</h4>${NEKTAR.map(g => { const [lo, hi] = nektarWert(g), eigen = db.einstellungen.nektar?.[g[0]]; return `<div class="ord-zeile">
       <span style="flex:1">${esc(g[1])}${eigen ? ' <span class="leise klein-t">· eigener Wert</span>' : ''}</span>
       <input type="number" min="0" step="5" value="${lo}" style="width:68px" onchange="nektarSetzen('${g[0]}',0,this.value)">–<input type="number" min="0" step="5" value="${hi}" style="width:68px" onchange="nektarSetzen('${g[0]}',1,this.value)"> kg</div>`; }).join('')}
-    ${db.einstellungen.nektar ? '<button class="klein" style="margin-top:8px" onclick="delete db.einstellungen.nektar;speichern();render()">Ursprüngliche Richtwerte</button>' : ''}</div>`;
+    ${db.einstellungen.nektar ? '<button class="klein" style="margin-top:8px" onclick="delete db.einstellungen.nektar;speichern();render()">Ursprüngliche Richtwerte</button>' : ''}
+    <div class="ord-zeile" style="margin-top:10px"><span style="flex:1">Feld in 3 km Entfernung zählt</span>
+      <input type="number" min="10" max="100" step="5" value="${Math.round(entfRand() * 100)}" style="width:68px" onchange="entfSetzen(this.value)"> %</div>
+    <p class="leise klein-t">Bis 500 m zählt ein Feld voll, dann immer weniger (langer Flug kostet Energie und Zeit). 100 % = Entfernung nicht einrechnen.</p></div>`;
 }

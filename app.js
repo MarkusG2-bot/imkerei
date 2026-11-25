@@ -1,7 +1,7 @@
 // ---------- Daten ----------
-const VERSION = '1.7.0'; // wird beim Update gesetzt, muss zu CACHE in sw.js passen
+const VERSION = '1.8.0'; // wird beim Update gesetzt, muss zu CACHE in sw.js passen
 const KEY = 'imkerei-db-v1';
-const leer = () => ({ standorte: [], voelker: [], durchsichten: [], behandlungen: [], ernten: [], lager: [], bewegungen: [], aufgaben: [], wanderungen: [], varroa: [], vorschlaege: {}, einstellungen: {}, visBestaetigt: {}, buchungen: [], investitionen: [], beobachtungen: [], rechnungen: [], verkaeufe: [], abfuellungen: [], arbeitszeiten: [], sperrzonen: [], fuetterungen: [], fuetterRunden: [], waldbeobachtungen: [] });
+const leer = () => ({ standorte: [], voelker: [], durchsichten: [], behandlungen: [], ernten: [], lager: [], bewegungen: [], aufgaben: [], wanderungen: [], varroa: [], vorschlaege: {}, einstellungen: {}, visBestaetigt: {}, buchungen: [], investitionen: [], beobachtungen: [], rechnungen: [], verkaeufe: [], abfuellungen: [], arbeitszeiten: [], sperrzonen: [], fuetterungen: [], fuetterRunden: [], waldbeobachtungen: [], winterFaellig: {} });
 let db = laden();
 function laden() { try { return uebernehmen(Object.assign(leer(), JSON.parse(localStorage.getItem(KEY)) || {})); } catch { return leer(); } }
 // Ältere Datenstände anpassen: Trachtkarte lag früher im Textfeld „Trachtangebot“ (tracht)
@@ -13,11 +13,21 @@ function speichern() { localStorage.setItem(KEY, JSON.stringify(db)); statusSpie
 // Auszug für den Service Worker, damit er im Hintergrund fällige Arbeiten melden kann
 function statusSpiegeln() {
   if (!window.caches) return Promise.resolve();
-  return statusSchreiben('daten', { push: !!db.einstellungen.push,
-    standorte: db.standorte.filter(hatKoord).map(s => ({ id: s.id, name: s.name, lat: s.lat, lon: s.lon, beuten: beutenAm(s), k: standortFaktor(beobAm(s)).k })),
+  return statusSchreiben('daten', { push: !!db.einstellungen.push, winter: db.einstellungen.winter || {},
+    standorte: db.standorte.filter(hatKoord).map(s => ({ id: s.id, name: s.name, lat: s.lat, lon: s.lon, beuten: beutenAm(s), k: standortFaktor(beobAm(s)).k, ein: einwinternErledigt(s), fest: winterFest(s), standTage: standTageGemerkt(s) })),
     aufgaben: db.aufgaben.filter(a => !a.erledigt && a.faellig).map(a => ({ id: a.id, titel: a.titel, faellig: a.faellig })),
     vis: { aus: !!db.einstellungen.visAus, ohneBestaetigung: !!db.einstellungen.visOhneBestaetigung, bestaetigt: db.visBestaetigt,
       voelker: db.voelker.filter(v => v.status !== 'aufgelöst').length, standorte: db.standorte.length } }).catch(() => {});
+}
+// Werte vom Stand aus dem Wetter-Zwischenspeicher (nur lesen, nie wetter() aufrufen); ohne Waage, kaputt oder unpassend → {}
+function standTageGemerkt(s) {
+  if (!s.waageStand) return {};
+  try {
+    const c = JSON.parse(localStorage.getItem('imkerei-wx-' + s.id) || 'null'), karte = {};
+    if (!c || c.lat !== s.lat || c.lon !== s.lon || !Array.isArray(c.d?.frost)) return {};
+    for (const t of c.d.frost) if (t?.stand) karte[t.datum] = [t.tmin, t.tmax];
+    return karte;
+  } catch { return {}; }
 }
 // VIS-Meldung: Karte mit Zahlen je Standplatz, Link zur Anmeldung und Bestätigung
 function visKarte() {
@@ -220,6 +230,7 @@ const ANSICHTEN = [['start', 'Übersicht'], ['standorte', 'Standplätze'], ['voe
 let ansicht = 'start', detailVolk = null, vegId = null, karte = null;
 function gehe(a) { ansicht = a; detailVolk = null; render(); scrollTo(0, 0); }
 function render() {
+  if (typeof zrBeenden === 'function') zrBeenden(false);   // Seitenwechsel beendet den Zeitraffer (Takt aus, die Karte wird ohnehin neu gebaut)
   // Menü in der unter „Anpassen“ gewählten Reihenfolge; die offene Seite bleibt sichtbar, auch wenn sie ausgeblendet ist (Standplatz suchen gehört zu Standplätze)
   const menueAktiv = ansicht === 'suche' ? 'standorte' : ansicht;
   $('#nav').innerHTML = geordnet('menue', true).filter(t => t.an || t.k === menueAktiv).map(t => `<button class="${t.k === menueAktiv ? 'aktiv' : ''}" onclick="gehe('${t.k}')">${t.label}</button>`).join('');
@@ -342,7 +353,7 @@ function zeigeStandorte() {
     `<div class="zeile" style="margin-bottom:8px"><input id="ortsuche" placeholder="Ort suchen …" style="max-width:240px"><button onclick="ortSuchen()">Suchen</button><button onclick="gps()">📍 Mein Standort</button><button id="sperr-knopf" onclick="sperrEintragen()">⚠ Sperrzone</button>
      <label class="klein-t" style="display:flex;gap:6px;align-items:center">Flugradius <input type="number" min="0.5" max="3" step="0.5" value="${flugradius()}" onchange="radiusSetzen(this.value)" style="width:72px"> km</label>
      <span class="leise klein-t" id="kartenhinweis">${kartenHinweisText()}</span></div>
-    <div id="karte"></div><div id="feld-info" class="feld-info" hidden></div><div id="feld-legende" class="feld-legende" hidden></div><div id="tracht-info"></div><div id="tracht-karte"></div>` +
+    <div id="karte"></div><div id="zeitraffer" class="zeitraffer" hidden></div><div id="zr-weide-liste" hidden></div><div id="feld-info" class="feld-info" hidden></div><div id="feld-legende" class="feld-legende" hidden></div><p id="weide-hinweis" class="leise" hidden></p><div id="tracht-info"></div><div id="tracht-karte"></div>` +
     (aktiveZonen().length ? `<ul class="hinweise" style="margin-bottom:12px">${sperrHinweise().map(([f, t]) => `<li class="${f}">${t}</li>`).join('') || `<li>${aktiveZonen().length} aktive Sperrzone(n) eingetragen – keiner deiner Standplätze liegt darin.</li>`}</ul>` : '') +
     tabelle(['Name', 'Art', 'Völker', 'Koordinaten', 'Reg.-Nr.', 'Tracht', ''], db.standorte.map(s => [
       `<b>${esc(s.name)}</b>${s.notiz ? `<div class="leise klein-t">${esc(s.notiz)}</div>` : ''}`, esc(s.typ),
@@ -674,7 +685,8 @@ async function ladeVorschlaege() {
     const gruppen = new Map(beutenAm(s).map(b => [beuteGruppe(b), b]));
     if (!gruppen.size) continue;
     let d; try { d = await wetter(s); } catch { continue; }
-    for (const [gruppe, beute] of gruppen) for (const m of meilensteine(beute, d, heute(), standortFaktor(beobAm(s)).k)) {
+    for (const [gruppe, beute] of gruppen) for (const m of meilensteine(beute, d, heute(), standortFaktor(beobAm(s)).k, winterOpt(s))) {
+      winterMerken(s, m);
       const key = hinweisKey(heute(), s.id, gruppe, m);
       if (m.stand === 'jetzt' && !db.vorschlaege[key] && !liste.some(v => v.key === key)) liste.push({ key, s, m, beute: m.allgemein ? 'alle Beuten' : beute });
     }
@@ -689,8 +701,29 @@ async function ladeVorschlaege() {
 function vorschlag(i, uebernehmen) {
   const v = vorschlagListe[i];
   db.vorschlaege[v.key] = 1;
-  if (uebernehmen) db.aufgaben.push({ id: uid(), titel: v.m.titel, faellig: v.m.empf?.datum || heute(), standortId: v.s.id, volkId: '', notiz: v.m.text + (v.m.empf ? ' ' + v.m.empf.text : '') });
+  if (uebernehmen) db.aufgaben.push({ id: uid(), titel: v.m.titel, faellig: v.m.empf?.datum || heute(), standortId: v.s.id, volkId: '', notiz: v.m.text + (v.m.empf ? ' ' + v.m.empf.text : ''), arbeit: v.m.id });
   speichern(); render();
+}
+// Einwintern am Standplatz abgehakt (dieses Jahr)? Alte Aufgaben ohne „arbeit“ erkennt man am Titel; ohne Standplatz gilt sie für alle
+const EINWINTERN_TITEL = 'Einwintern: Mäusegitter und Sturmsicherung';
+function einwinternErledigt(s) {
+  return db.aufgaben.some(a => a.erledigt && (a.arbeit === 'maus' || a.titel === EINWINTERN_TITEL)
+    && (!a.standortId || a.standortId === s.id) && (!a.faellig || a.faellig >= heute().slice(0, 4) + '-09-01'));
+}
+function winterOpt(s) { return { ein: einwinternErledigt(s), regeln: db.einstellungen.winter, fest: winterFest(s) }; }
+// Winterbehandlung schon fällig festgestellt (dieses Jahr, dieser Standplatz)? Ein übernommener oder ausgeblendeter Vorschlag zählt auch
+function winterFest(s) {
+  const j = heute().slice(0, 4);
+  return winterSammlung()[j + '|' + s.id] || (db.vorschlaege?.[`${j}|${s.id}|*|winterfrost`] ? heute() : undefined);
+}
+// db.winterFaellig nur als einfaches Objekt gültig (Text, Zahl, Array, null aus Sicherungen gelten als leer)
+function winterSammlung() { const f = db.winterFaellig; return f && typeof f === 'object' && !Array.isArray(f) ? f : {}; }
+// Beim ersten „jetzt“ das Datum merken, damit der Auftrag nicht wieder verschwindet, wenn sich Wetterwerte ändern
+function winterMerken(s, m) {
+  if (m.id !== 'winterfrost' || m.stand !== 'jetzt' || !m.seit) return;
+  if (winterSammlung() !== db.winterFaellig) db.winterFaellig = {};
+  const f = db.winterFaellig, k = heute().slice(0, 4) + '|' + s.id;
+  if (!f[k]) { f[k] = m.seit; speichern(); }
 }
 async function pushUmschalten() {
   if (db.einstellungen.push && window.Notification?.permission === 'granted') { db.einstellungen.push = false; speichern(); return render(); }
@@ -712,13 +745,20 @@ function abhaken(id) { const a = db.aufgaben.find(x => x.id === id); a.erledigt 
 // ---------- Vegetation & Wetter (Open-Meteo, ortsbezogen) ----------
 async function wetter(s) {
   const ck = 'imkerei-wx-' + s.id, c = JSON.parse(localStorage.getItem(ck) || 'null');
-  if (c && c.v === 3 && Date.now() - c.t < 3600e3 && c.lat === s.lat && c.lon === s.lon) return c.d;
+  // Waage gelöst: Zwischenspeicher mit Stand-Tagen gilt nicht mehr
+  const altStand = !s.waageStand && Array.isArray(c?.d?.frost) && c.d.frost.some(t => t?.stand);
+  if (c && c.v === 4 && Date.now() - c.t < 3600e3 && c.lat === s.lat && c.lon === s.lon && !altStand) return c.d;
+  // bisher gemerkte Stand-Tage (auch aus altem Zwischenspeicher), bevor er überschrieben wird
+  const gemerkt = standTageGemerkt(s);
   const jahr = new Date().getFullYear(), gestern = iso(new Date(Date.now() - 864e5));
   const [gs, stunden, stTage] = await Promise.all([gsTage(s.lat, s.lon).catch(() => null), gsStunden(s.lat, s.lon).catch(() => null),
     // Waage-Server höchstens 4 s abwarten (PC aus) – sonst ohne Stationsabgleich
     s.waageStand ? Promise.race([swWetterTage(s, `${jahr}-01-01`, gestern), new Promise(r => setTimeout(r, 4000, null))]) : null]);
-  const d = await holeWetter(s.lat, s.lon, { gs, stunden, versatz: gs ? stationsVersatz(gs, stTage) : null });
-  localStorage.setItem(ck, JSON.stringify({ v: 3, t: Date.now(), lat: s.lat, lon: s.lon, d }));
+  // Tageswerte vom Stand ersetzen für die Frostzählung Open-Meteo (Spec 3.9); Server aus → gemerkte Tage, frische gewinnen je Tag
+  const stand = s.waageStand ? { ...gemerkt, ...standTageKarte(stTage, `${jahr}-10-01`) } : undefined;
+  const d = await holeWetter(s.lat, s.lon, { gs, stunden, versatz: gs ? stationsVersatz(gs, stTage) : null, stand });
+  // ohne Frostdaten (Abruf gescheitert) nicht zwischenspeichern – beim nächsten Öffnen neu versuchen
+  if (d.frost !== null) { localStorage.setItem(ck, JSON.stringify({ v: 4, t: Date.now(), lat: s.lat, lon: s.lon, d })); statusSpiegeln(); }
   return d;
 }
 
@@ -727,9 +767,9 @@ function arbeitenHtml(s, d) {
   const da = beutenAm(s), beute = BEUTEN.includes(vegBeute) ? vegBeute : da[0] || 'Zander', farbe = { jetzt: 'gruen', kommt: 'gelb', vorbei: '' };
   return `<div class="kopf" style="margin-top:20px"><h3 style="margin:0">Wichtige Arbeiten im Jahreslauf</h3>
       <select style="width:auto" onchange="vegBeute=this.value;render()">${BEUTEN.map(b => `<option value="${b}" ${b === beute ? 'selected' : ''}>${b}${da.includes(b) ? ' ●' : ''}</option>`).join('')}</select></div>` +
-    tabelle(['Arbeit', 'Zeigerpflanze / Zeitpunkt', 'Stand'], meilensteine(beute, d, heute(), standortFaktor(beobAm(s)).k).map(m => [
+    tabelle(['Arbeit', 'Zeigerpflanze / Zeitpunkt', 'Stand'], meilensteine(beute, d, heute(), standortFaktor(beobAm(s)).k, winterOpt(s)).map(m => (winterMerken(s, m), [
       `<b>${esc(m.titel)}</b><div class="klein-t ${m.stand === 'jetzt' ? '' : 'leise'}">${esc(m.text)}</div>`, esc(m.pflanze) + rapsHinweis(s, m),
-      marke(m.stand === 'jetzt' ? 'jetzt fällig' : m.stand === 'kommt' ? m.wann : 'vorbei', farbe[m.stand]) + (m.empf ? `<div class="klein-t">${esc(m.empf.text)}</div>` : '')])) +
+      marke(m.stand === 'jetzt' ? 'jetzt fällig' : m.stand === 'kommt' ? m.wann : 'vorbei', farbe[m.stand]) + (m.empf ? `<div class="klein-t">${esc(m.empf.text)}</div>` : '')]))) +
     '<p class="leise klein-t">● = Beutentyp steht an diesem Standplatz. Zeitpunkte sind Richtwerte aus Wärmesumme und Wettervorhersage – die eigene Beobachtung am Volk geht vor.</p>';
 }
 

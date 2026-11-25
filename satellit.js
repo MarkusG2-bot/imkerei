@@ -176,6 +176,83 @@ function satLetzt(sid, jahr) {
   try { const d = JSON.parse(localStorage.getItem('imkerei-sat-' + sid + '-' + jahr))?.d; return d && d.stand ? d : null; } catch { return null; }
 }
 
+// ---------- Schnitte je Fläche für den Zeitraffer (Route …/satellit/flaechen, Spec 7.9) ----------
+// Antwort nur im Arbeitsspeicher, nie in localStorage (dort liegt die ganze Datenbank der App; ein voller Speicher darf sie nie gefährden).
+// Eintrag je 'Server|Benutzer|Standplatz|Jahr' (Konto von jetzt): fertig { t, dauer, wert } oder laufend { laeuft: Promise } – ein zweiter Aufruf wartet auf denselben Abruf.
+// Höchstens ZR.antworten_max fertige Einträge (ohne zeitraffer.js 2), der älteste fliegt raus.
+// Gültig: Antwort mit Flächen 24 h; flaechen null und „Route unbekannt“ 1 h; Netzfehler 1 Minute; „Anmeldung abgelaufen“ gar nicht.
+const SAT_FL = new Map();
+const SAT_FL_ZEIT = 30e3;   // Zeitgrenze für den ganzen Abruf samt Körper (swAbruf begrenzt nur bis zu den Kopfzeilen)
+let satFlRunde = 0;   // zählt satFlaechenVergessen; ein Abruf, der vorher begann, legt danach nichts mehr ab
+function satFlaechenVergessen() { satFlRunde++; SAT_FL.clear(); }
+
+// → Promise<{ art: 'ok', d } | { art: 'tabelle', grund, html? }>. grund kann Text des Servers sein (402 lizenz): beim Einsetzen esc().
+// html nur aus satHinweis (feste Texte, Schloss). Schlüssel mit Server und Benutzer: nach einem Kontowechsel nie der Stand des Vorgängers.
+function satFlaechenHolen(sid, jahr) {
+  if (!satAktiv() || satStufeFehlt()) return Promise.resolve({ art: 'tabelle', grund: '', html: satHinweis() });
+  const konto = swKonto(), key = [konto.server ?? '', konto.benutzer ?? '', sid, jahr].join('|'), alt = SAT_FL.get(key);
+  if (alt?.laeuft) return alt.laeuft;
+  if (alt) {
+    if (satFlGueltig(alt)) return Promise.resolve(alt.wert);
+    SAT_FL.delete(key);
+  }
+  const runde = satFlRunde;
+  // Jeder Fehler (auch ein unerwarteter in der Auswertung) endet als Tabelle – der laufende Eintrag bleibt nie stehen
+  const laeuft = satFlaechenAbruf(sid, jahr, satWiderrufe)
+    .catch(() => ({ wert: { art: 'tabelle', grund: 'Satellitenwerte gerade nicht abrufbar' }, dauer: 0 }))
+    .then(({ wert, dauer }) => {
+      if (SAT_FL.get(key)?.laeuft === laeuft) SAT_FL.delete(key);   // neu einfügen: Reihenfolge der Map = Reihenfolge der fertigen Abrufe
+      if (runde === satFlRunde && dauer > 0) { SAT_FL.set(key, { t: Date.now(), dauer, wert }); satFlKuerzen(key); }
+      return wert;
+    });
+  SAT_FL.set(key, { laeuft });
+  return laeuft;
+}
+function satFlGueltig(x) { const alter = Date.now() - x.t; return alter >= 0 && alter < x.dauer; }
+
+// Höchstens ZR.antworten_max (sonst 2) fertige Einträge; laufende zählen nicht, der gerade abgelegte (neu) bleibt.
+// Zuerst fliegen abgelaufene, dann Tabelle-Einträge, erst dann gute Antworten – je die ältesten zuerst.
+function satFlKuerzen(neu) {
+  const max = typeof ZR !== 'undefined' && Number.isInteger(ZR.antworten_max) && ZR.antworten_max > 0 ? ZR.antworten_max : 2;
+  const fertig = [...SAT_FL].filter(([, x]) => !x.laeuft);
+  let zuviel = fertig.length - max;
+  const rang = x => (!satFlGueltig(x) ? 0 : x.wert?.art !== 'ok' ? 1 : 2);
+  const kandidaten = fertig.filter(([k]) => k !== neu).map(([k, x], i) => ({ k, r: rang(x), i })).sort((a, b) => a.r - b.r || a.i - b.i);
+  for (const c of kandidaten) { if (zuviel-- <= 0) break; SAT_FL.delete(c.k); }
+}
+
+// Ein Abruf samt Auswertung → { wert, dauer } (dauer in ms, 0 = nicht merken)
+async function satFlaechenAbruf(sid, jahr, start) {
+  const tabelle = (grund, dauer, html) => ({ wert: Object.assign({ art: 'tabelle', grund }, html ? { html } : null), dauer });
+  let d, uhr;
+  try {
+    const grenze = new Promise((_, nein) => { uhr = setTimeout(() => nein(new Error('Zeitüberlauf')), SAT_FL_ZEIT); });   // ohne status → „nicht erreichbar“
+    d = await Promise.race([swAbruf('/api/app/standplatz/' + encodeURIComponent(sid) + '/satellit/flaechen?jahr=' + Number(jahr)), grenze]);
+  }
+  catch (e) {
+    const text = String(e?.message || '');
+    if (e?.stufe === 'lizenz') return tabelle(text, 0);                     // Text des Servers, unverändert
+    if (e?.stufe) return tabelle('', 0, satHinweis());                      // Stufe fehlt → Schloss wie bei den anderen Pro-Funktionen
+    if (e?.status === 404 && e.fehler === 'unbekannt') return tabelle('Der Server kennt die Schnitte je Fläche noch nicht – Server-Update nötig', SAT_STUNDE);
+    if (e?.status === 404) return tabelle('Der Standplatz ist am Server noch nicht gemeldet', 6e4);
+    if (/Freigabe/.test(text)) { satGesperrt(start); return tabelle('', 0, satHinweis()); }
+    if (e?.status == null && text.startsWith('Anmeldung abgelaufen')) return tabelle(text, 0);
+    if (e?.status == null) return tabelle('Satellit gerade nicht erreichbar', 6e4);
+    return tabelle('Satellitenwerte gerade nicht abrufbar', 6e4);         // andere Antwort des Servers (z. B. 500)
+  }
+  finally { clearTimeout(uhr); }
+  if (!d || typeof d !== 'object' || d.fassung !== 1) return tabelle('Der Server ist neuer als die App – nur nach Tabelle', SAT_STUNDE);
+  if (d.flaechen === null) {
+    // wartender oder fehlerhafter Standplatz hat auch keine Zeile – dann zuerst der Satz von heute (Spec 6.7)
+    const eintrag = (satStand().status || []).find(x => x?.id === sid), ohne = satOhneText(eintrag);
+    if (ohne) return tabelle(ohne, SAT_STUNDE);
+    if (d.stand === null) return tabelle(`Für ${Number(jahr)} gibt es keine Satellitenwerte`, SAT_STUNDE);
+    return tabelle('Schnitte je Fläche gibt es nach der nächsten Nacht', SAT_STUNDE);
+  }
+  if (!Array.isArray(d.flaechen)) return tabelle('Satellitenwerte gerade nicht abrufbar', SAT_STUNDE);   // kaputte Antwort
+  return { wert: { art: 'ok', d }, dauer: 864e5 };
+}
+
 // ---------- Anzeige-Bausteine (Potenzial) ----------
 const SAT_FRAGE = { raps: ['Raps blüht hier', 'kein Raps'], sonnenblume: ['Sonnenblumen blühen hier', 'keine Sonnenblumen'], phacelia: ['Phacelia blüht hier', 'keine Phacelia'] };
 // Werte vom Server nie roh ins HTML (F-37): Zahlen über Number(), Texte über esc()
@@ -246,6 +323,7 @@ async function satBestaetigen(sid, gruppe, jahr, stimmt) {
     await swAbruf(`/api/app/standplatz/${encodeURIComponent(sid)}/satellit/bestaetigen`, { method: 'POST', body: JSON.stringify({ gruppe, jahr, stimmt }) });
   } catch (e) { alert(e.message); return; }
   localStorage.removeItem('imkerei-sat-' + sid + '-' + jahr);
+  satFlaechenVergessen();   // auch der Stand der Schnitte je Fläche (Zeitraffer) gilt nicht mehr
   potenzial(sid, String(jahr));
 }
 
@@ -313,6 +391,7 @@ function rapsHinweis(s, m) {
 // Die Waldtracht-Antworten (imkerei-wt-*) kommen vom selben Server und gehen mit
 function satVergessen(widerruf = true) {
   satWiderrufe++;
+  satFlaechenVergessen();   // Arbeitsspeicher der Schnitte je Fläche (Zeitraffer)
   const weg = [];
   for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k === SAT_SPEICHER || k?.startsWith('imkerei-sat-') || k?.startsWith('imkerei-wt-')) weg.push(k); }
   for (const k of weg) localStorage.removeItem(k);

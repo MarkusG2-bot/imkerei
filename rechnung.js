@@ -5,8 +5,17 @@
 const PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/';
 const TESSERACT = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
 const skripte = {};
+// Prüfsummen (SRI, sha384) je Adresse, gerechnet mit Imkerei-doku/werkzeug/pruefsummen.js (F-37). Steht ein Wert da, nimmt der
+// Browser die Datei nur genau so; fehlt er, lädt sie wie bisher. Was die Bibliothek selbst nachlädt (Worker, Kern, Sprachdaten), prüft das nicht.
+const PRUEFSUMMEN = {
+  'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js': 'sha384-/1qUCSGwTur9vjf/z9lmu/eCUYbpOTgSjmpbMQZ1/CtX2v/WcAIKqRv+U1DUCG6e',
+  'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js': 'sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F',
+  'https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js': 'sha384-hStSInNIZ8ljtOVrmrgf7zdHMapaLBWoSnPTtF0nzsybp4+LuhDz6sHuEVpWIX8o',
+};
 const ladeSkript = url => skripte[url] ??= new Promise((ok, fehler) => {
-  const s = document.createElement('script'); s.src = url; s.onload = ok;
+  const s = document.createElement('script'), pruef = PRUEFSUMMEN[url];
+  if (pruef) { s.integrity = pruef; s.crossOrigin = 'anonymous'; }   // integrity geht nur mit einer CORS-Anfrage (jsdelivr erlaubt das)
+  s.src = url; s.onload = ok;
   s.onerror = () => { delete skripte[url]; s.remove(); fehler(new Error('Skript nicht ladbar: ' + url)); };
   document.head.append(s);
 });

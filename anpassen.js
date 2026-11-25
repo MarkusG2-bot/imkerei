@@ -89,8 +89,33 @@ function zeigeEinstellungen() {
         <div class="leise klein-t">Österreich-Schnitt: rund 456.000 Völker auf 83.879 km² ≈ 5,4. Wird verwendet, solange beim Standplatz keine eigene Zahl eingetragen ist.</div></div>
       <div class="karte"><label class="klein-t">Stundenlohn für die Arbeitszeit (€)<input type="number" min="0" step="0.5" value="${lohn() ?? ''}" onchange="lohnSetzen(this.value)"></label></div>
       <div class="karte"><label class="check" style="margin:0"><input type="checkbox" ${db.einstellungen.wtErinnerung !== false ? 'checked' : ''} onchange="db.einstellungen.wtErinnerung=this.checked;speichern()"> Erinnerung Läuse prüfen (Waldtracht)</label>
-        <div class="leise klein-t">Aufgabe „Zweige auf Läuse prüfen“ am 25.4. und am 10.12. für Standplätze mit Stockwaage und mindestens 20 % Nadelwald im Flugradius.</div></div></div>
+        <div class="leise klein-t">Aufgabe „Zweige auf Läuse prüfen“ am 25.4. und am 10.12. für Standplätze mit Stockwaage und mindestens 20 % Nadelwald im Flugradius.</div></div>
+      ${winterHtml()}</div>
     <div class="raster" style="margin-top:12px">${nektarHtml()}${farbeHtml()}</div>`;
+}
+
+// Winterbehandlung: Zahlen für die Frostzählung. Gespeichert wird nur, was winterRegeln annimmt.
+function winterSetzen(feld, wert) {
+  if (!(feld in WINTER_STANDARD)) return;
+  // Datumsfeld liefert JJJJ-MM-TT, gespeichert wird MM-TT; Zahlen als echte Zahl ('' gilt als ungültig)
+  const v = feld === 'stichtag' || feld === 'frueh' ? (/^\d{4}-\d\d-\d\d$/.test(wert || '') ? wert.slice(5) : '') : (String(wert ?? '').trim() === '' ? NaN : Number(wert));
+  if (winterRegeln({ [feld]: v })[feld] !== v) return render();   // ungültig: Feld springt zurück
+  // geänderte Regel: gemerkte Fälligkeit verwerfen, damit neu gerechnet wird
+  (db.einstellungen.winter ??= {})[feld] = v; db.winterFaellig = {}; speichern(); render();
+}
+function winterStandard() { delete db.einstellungen.winter; db.winterFaellig = {}; speichern(); render(); }
+function winterHtml() {
+  const r = winterRegeln(db.einstellungen.winter), jahr = heute().slice(0, 4);
+  const feld = (text, f, min, max, step = 1) => `<label class="klein-t" style="display:block;margin-top:8px">${text}<input type="number" min="${min}" max="${max}" step="${step}" value="${Number(r[f])}" onchange="winterSetzen('${f}',this.value)"></label>`;
+  return `<div class="karte"><h4>Winterbehandlung</h4>
+      ${feld('Frostnächte für eine Kälteperiode (innerhalb von 7 Tagen)', 'frost', 1, 7)}
+      ${feld('Warme Tage hintereinander, die die Zählung neu starten', 'warm', 1, 14)}
+      ${feld('Wartezeit bis zur Brutfreiheit (Tage)', 'warte', 7, 42)}
+      ${feld('Ab dieser Höchsttemperatur gilt ein Tag als warm (°C)', 'grenze', 5, 20, 0.5)}
+      <label class="klein-t" style="display:block;margin-top:8px">Frühestes Datum für die Behandlung<input type="date" min="${jahr}-10-01" max="${jahr}-12-31" value="${esc(jahr + '-' + r.frueh)}" onchange="winterSetzen('frueh',this.value)"></label>
+      <label class="klein-t" style="display:block;margin-top:8px">Stichtag im milden Winter<input type="date" min="${jahr}-11-15" max="${jahr}-12-31" value="${esc(jahr + '-' + r.stichtag)}" onchange="winterSetzen('stichtag',this.value)"></label>
+      <div class="leise klein-t" style="margin-top:8px">Frostnacht = tiefste Temperatur unter 0 °C. Sind die Tage Wartezeit ohne Warmphase um, kommt der Arbeitsauftrag. Ohne Kälteperiode kommt er am Stichtag. Vor dem frühesten Datum kommt kein Auftrag, weil die Völker dann meist noch brüten.</div>
+      ${Object.keys(db.einstellungen.winter || {}).length ? '<button class="klein" style="margin-top:8px" onclick="winterStandard()">Ursprüngliche Einstellung</button>' : ''}</div>`;
 }
 
 // Kartenfarben der Feldgruppen (Trachtpotenzial-Karte). Nur gültige Farben #rrggbb werden gespeichert.

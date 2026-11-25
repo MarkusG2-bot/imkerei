@@ -2,6 +2,51 @@
 
 Neueste Version oben. Die Version steht in der App oben neben „Imkerei“.
 
+## Version 1.8.0 · 25.11.2026 · Zeitraffer der Trachtkarte mit Schnitten und Weide-Treffern, Entfernung zum Stock, Winterbehandlung nach Frost
+Geänderte Dateien: zeitraffer.js (neu), ertrag.js, app.js, fachlogik.js, anpassen.js, stockwaage.js, satellit.js, quellen.js, rechnung.js, index.html, style.css, sw.js. Stand vor der Änderung: Ordner sicherung-1.7.0 (in Imkerei-sicherungen).
+
+**Zeitraffer und Schnitte (Standplätze → 🍯 Potenzial)**
+
+| Wunsch | Umsetzung |
+|--------|-----------|
+| Schnitte sehen, wenn ich auf eine Fläche tippe | Fläche auf der Karte antippen: In der Zeile darunter stehen die Schnitte, die der Satellit erkannt hat, z. B. „Schnitte 2026: um 21. Mai (± 3 Tage) – wieder grün ab 25. Juni“. Bei Raps steht die gemessene Blütezeit. Ohne sichere Zuordnung steht „keine Messung“. |
+| Zeitraffer über das Jahr | Unter der Karte „▶ Zeitraffer“: Leiste mit **Start/Pause**, **◀ 1 Tag**, **1 Tag ▶**, Schieber (März bis September), **Jahr**, **Tempo** und **✕ Ende**. Die Felder färben sich Tag für Tag. |
+| Sehen, wie viel Nektar es gibt und was blüht | In der Leiste unter „Farbe:“ **„Nektar-Menge“** (grau = blüht nicht, hellgelb bis orange = wenig bis viel, frisch gemäht = braun) oder **„Was blüht“** (jede Kultur in ihrer Farbe, solange sie blüht; Legende mit Hektar). |
+| Gemessen und angenommen unterscheiden | Vom Satelliten gemessen = durchgezogener Rand. Nur nach der Tabelle angenommen = gestrichelter Rand. Im laufenden Jahr ist alles nach dem letzten Satelliten-Tag „Ausblick“. |
+| Nachblüte nach dem Schnitt | Eine gemähte Wiese oder ein Kleefeld blüht im Zeitraffer erst wieder, wenn die Mindestzeit um ist, der Satellit sie wieder grün gesehen hat und es nicht zu trocken ist. Die Zeile unter der Karte sagt, warum („wieder grün ab …“, „bringt nichts – zu trocken zum Blühen“ …). |
+| Weide-Erkennung in der App angeben, bestätigen oder verwerfen | Erkennt der Server, dass eine Wiese vermutlich abgeweidet wurde, zeigt der Zeitraffer das mit gestricheltem Rand als „Versuch“; die Fläche zählt dann nur **halb**. Fläche antippen und antworten: „Ja, beweidet“ (bei Mähwiesen auch „in Teilen gemäht“) oder „Nein“; „Zurücknehmen“ macht es rückgängig. Bestätigt = durchgezogener Rand, „Nein“ = der Treffer verschwindet von der Karte. Alle Treffer eines Jahres stehen in der Liste „Weide-Treffer“. **Eine Antwort gilt nur für diesen einen Durchgang**, nicht für die ganze Wiese. |
+
+**Entfernung zum Stock im Potenzial**
+
+| Wunsch | Umsetzung |
+|--------|-----------|
+| Die Distanz zum Stock soll mitgerechnet werden | Ein Feld zählt bis 500 m voll, dann gleichmäßig weniger, bei 3 km noch 50 %. Die Kachel „Honigpotenzial im Flugradius“ zeigt den Wert mit Entfernung und klein darunter „ohne: … kg“. In der Tabelle „Trachtflächen“ und beim Antippen eines Feldes steht, wie viel es zählt. |
+| Stärke selbst einstellen | ⚙ Anpassen → „Honig-Richtwerte je Hektar“, ganz unten: „Feld in 3 km Entfernung zählt [50] %“. Mit 100 % ist alles wie vorher. |
+
+**Winterbehandlung nach Frost (Vegetation → „Wichtige Arbeiten im Jahreslauf“)**
+
+| Wunsch | Umsetzung |
+|--------|-----------|
+| Frost zählen statt Kalender | Sobald „Einwintern“ am Standplatz abgehakt ist (spätestens ab 15.11.), zeigt die Zeile „Winterbehandlung (Oxalsäure)“ den Stand, z. B. „Frost zählt: 2 von 3 Frostnächten“. Nach einer Kälteperiode (3 Frostnächte in 7 Tagen) laufen 21 Tage bis „brutfrei voraussichtlich ab …“. Drei warme Tage über 12 °C starten die Zählung neu. |
+| Arbeitsauftrag mit bestem Tag | Sind die 21 Tage um, steht „jetzt fällig“ mit dem empfohlenen Tag der nächsten 7 Tage; bei Aufgaben kommt der Vorschlag, dazu einmal eine Benachrichtigung. Im milden Winter kommt der Auftrag am Stichtag (20.12.) mit dem Hinweis „Brutfreiheit unsicher“. |
+| Alles einstellbar | ⚙ Anpassen → „Winterbehandlung“: Frostnächte, warme Tage, Wartezeit, Warm-Grenze, frühestes Datum und Stichtag. |
+
+**Stockwaage und Kleines**
+
+| Wunsch | Umsetzung |
+|--------|-----------|
+| Drohnen-Anteil am Flugloch sehen | Karte „🐝 Flugloch-Zähler“: neue Spalten „Drohnen“ und „nicht bestimmt“ in Prozent. Erscheint nur mit der neuen Zählleiste (4 Sensoren); sonst bleibt die Karte wie bisher. |
+| Volk-Frage nur einmal | Stockwaage → Stand: „Welches Volk steht auf dieser Waage?“ kommt je Stand nur noch einmal. |
+| Sicherheit | PDF-Leser, Texterkennung und QR-Leser werden mit Prüfsumme geladen; ein seltsames Datum vom Server wird nicht mehr doppelt umgewandelt. |
+
+Hinweise:
+- **Die Nachblüte gilt nur im Zeitraffer, nicht im Potenzial.** Die Kilo-Zahlen im Potenzial sind durch die Entfernung kleiner als früher; früher berechnete Jahre stimmen erst, wenn man das Jahr oben neu wählt.
+- Schnitte, „wieder grün ab“, Nachblüte und Weide-Treffer brauchen Stufe Pro, die Freigabe „Satellit“ und einen Standplatz mit Satellitenwerten. Ohne das läuft der Zeitraffer nur nach der Tabelle.
+- Weide-Treffer sind ein Versuch. Man sieht sie nur, wenn der Betreiber sie für das Konto freigeschaltet hat, und erst, nachdem der Server eine Nacht gerechnet hat.
+- Die Winterbehandlung schätzt nur aus dem Wetter. Ob das Volk wirklich brutfrei ist, zeigt nur der Blick ins Volk. Stand-Temperaturen der Waage wirken erst, wenn der Stockwaage-Server sie liefert.
+
+Geprüft: 487 Tests am PC bestanden; jede Aufgabe von einem zweiten Prüfer durchgesehen; Zeitraffer, Weide-Antworten, Winterbehandlung und Entfernung im Vorschau-Browser mit nachgemachten Daten bei 375 Pixel Breite. Nicht geprüft: echtes Handy, Weide-Treffer und Schnitte mit dem echten Server und echten Wiesen, Flugloch-Spalten mit echter Zählleiste, Benachrichtigung im Hintergrund.
+
 ## Version 1.7.0 · 16.11.2026 · Stockwaage sicherer: Freischaltung, Löschfrist, Anmeldungen, Archiv, Master neu koppeln
 Geänderte Dateien: stockwaage.js, satellit.js, waldtracht.js, fuetter.js, app.js, zusatz.js, index.html, sw.js, server.js. Stand vor der Änderung: Ordner sicherung-1.6.0 (in Imkerei-sicherungen).
 

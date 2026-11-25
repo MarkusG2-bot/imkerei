@@ -57,7 +57,7 @@ ul.hinweise li.gruen { border-color: var(--gruen); }
 #karte { height: 420px; border-radius: 12px; border: 1px solid var(--rand); margin-bottom: 12px; }
 /* Karten bilden eine eigene Ebene: Zoom-Knöpfe (Leaflet z-index 1000) rollen unter die Kopfzeile, Popups bleiben in der Karte oben */
 .leaflet-container { isolation: isolate; }
-.feld-info { margin: -6px 0 12px; padding: 8px 12px; background: var(--karte); border: 1px solid var(--rand); border-left: 4px solid var(--honig); border-radius: 0 8px 8px 0; font-size: 15px; }
+.feld-info { margin: -6px 0 12px; padding: 8px 12px; background: var(--karte); border: 1px solid var(--rand); border-left: 4px solid var(--honig); border-radius: 0 8px 8px 0; font-size: 15px; white-space: pre-line; }
 /* Legende unter der Karte: Umschalter und je Gruppe ein Chip (antippen = aus-/einblenden); bricht am Handy um */
 .feld-legende { display: flex; flex-direction: column; gap: 8px; margin: 0 0 12px; }
 .feld-legende[hidden] { display: none; }
@@ -67,6 +67,54 @@ ul.hinweise li.gruen { border-color: var(--gruen); }
 .feld-legende .chip { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; max-width: 100%; padding: 4px 10px; border-radius: 99px; font-size: 14px; text-align: left; }
 .feld-legende .chip .farbe { flex: none; width: 16px; height: 16px; border-radius: 4px; border: 1px solid #444; }
 .feld-legende .chip.aus { opacity: 0.45; text-decoration: line-through; }
+/* Zeitraffer-Leiste unter der Karte (zeitraffer.js): Zeilen brechen um, Knöpfe mindestens 44 px, Ausblick schraffiert */
+.zeitraffer { display: flex; flex-direction: column; gap: 6px; margin: -6px 0 12px; padding: 10px 12px; background: var(--karte); border: 1px solid var(--rand); border-radius: 12px; }
+.zeitraffer[hidden] { display: none; }
+.zeitraffer .zr-zeile { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.zeitraffer button { min-height: 44px; }
+.zeitraffer .zr-start { min-width: 120px; font-size: 17px; }
+.zeitraffer .zr-farbe.aktiv { background: var(--honig); border-color: var(--honig-dunkel); font-weight: 600; }
+.zeitraffer .zr-datum { margin-left: auto; font-size: 16px; }
+.zeitraffer .zr-kopf { font-weight: 600; }
+.zeitraffer .zr-skala { position: relative; }
+.zeitraffer .zr-schieber { position: relative; display: block; width: 100%; min-height: 44px; margin: 0; padding: 0; border: 0; background: transparent; }
+.zeitraffer .zr-ausblick { position: absolute; top: 14px; bottom: 14px; right: 0; border-radius: 0 6px 6px 0; background: repeating-linear-gradient(45deg, #0000 0 4px, #7a6f5a66 4px 7px); pointer-events: none; }
+.zeitraffer .zr-monate { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 10px; }
+.zeitraffer .zr-ausblick-text { flex-basis: 100%; text-align: right; }
+.zeitraffer .zr-wahl { display: flex; gap: 6px; align-items: center; }
+.zeitraffer .zr-wahl select { width: auto; min-height: 44px; }
+.zeitraffer .zr-ende { margin-left: auto; }
+.zeitraffer .zr-status { margin: 0; }
+.feld-legende .zr-chip { border: 1px solid var(--rand); background: var(--karte); }
+.feld-legende .zr-chip.zr-gemaeht .farbe { border: 2px dotted #333; }
+.feld-legende .zr-chip.zr-unbekannt .farbe { border: 2px dashed #333; }
+/* Weide-Rückmeldung (Plan A6, Spec Rückmeldung 4.3/4.6): Bausteine in der Infobox, Liste „Weide-Treffer“, Legende */
+.feld-legende .zr-chip.zr-weide-offen .farbe { border: 2px dashed #333; }
+.feld-legende .zr-chip.zr-weide-best .farbe { border: 2px solid #333; }
+.zr-weide-teil:empty { display: none; }
+.zr-weide { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--rand); white-space: normal; }
+.zr-weide p { margin: 0 0 6px; }
+.zr-weide-hinweis { font-weight: 600; }
+.zr-weide-knoepfe { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 6px; }
+.zr-weide-knoepfe button { min-height: 44px; flex: 0 1 auto; max-width: 100%; white-space: normal; text-align: left; }
+.zr-weide-status { font-weight: 600; }
+.zr-weide-status:empty { display: none; }
+#zr-weide-liste .zr-weide-status { margin: 6px 0 0; }
+.zeitraffer #zr-weide-leiste[hidden] { display: none; }
+.zeitraffer #zr-weide-knopf { min-height: 44px; }
+#zr-weide-liste { max-height: 40vh; overflow-y: auto; margin: 0 0 12px; padding: 4px 12px 8px; background: var(--karte); border: 1px solid var(--rand); border-radius: 8px; }
+#zr-weide-liste[hidden] { display: none; }
+#zr-weide-liste h4 { margin: 10px 0 4px; }
+#zr-weide-liste button.klein { min-height: 44px; margin: 2px 0 6px; }
+.zr-weide-zeile { display: block; width: 100%; text-align: left; min-height: 44px; margin: 0 0 4px; white-space: normal; }
+#weide-hinweis { margin: -6px 0 12px; }
+@media (max-width: 520px) {
+  .zr-weide-knoepfe button { flex: 1 1 100%; }
+  .zeitraffer .zr-datum { flex-basis: 100%; margin-left: 0; }
+  .zeitraffer .zr-zeile > button, .zeitraffer .zr-wahl { flex: 1 1 auto; }
+  .zeitraffer .zr-wahl select { flex: 1; }
+  .zeitraffer .zr-ende { margin-left: 0; }
+}
 .leaflet-tooltip.feld-name { background: #fffd; border: 0; box-shadow: none; padding: 0 4px; font-size: 11px; font-weight: 600; color: #4a3a00; white-space: nowrap; }
 .leaflet-tooltip.feld-name::before { display: none; }
 #punkt-knopf.aktiv { background: var(--honig); border-color: var(--honig-dunkel); font-weight: 600; }

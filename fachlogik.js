@@ -38,15 +38,43 @@ function flugstundenText(t) {
   return `${t.von}–${t.bis} Uhr · ${t.flugstunden} Flugstunde${t.flugstunden === 1 ? '' : 'n'}`;
 }
 
-// zusatz = { gs: { datum: [tn, tx, rr] }, versatz, stunden }: GeoSphere-Tage ersetzen das Open-Meteo-Archiv, Stunden liefern Flugstunden.
+// Tageswerte vom Stand (Stockwaage/Wetterstation) als Karte { 'JJJJ-MM-TT': [tmin, tmax] } ab dem Tag ab;
+// nur glaubhafte Werte: beide Zahlen da, −40 bis +50 °C, tiefste nicht über höchster
+const standWertOk = (n, x) => Number.isFinite(n) && Number.isFinite(x) && n >= -40 && n <= x && x <= 50;
+function standTageKarte(tage, ab) {
+  const karte = {};
+  if (Array.isArray(tage)) for (const t of tage) {
+    if (!t || typeof t.tag !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(t.tag) || !(t.tag >= ab)) continue;
+    if (standWertOk(t.t_min, t.t_max)) karte[t.tag] = [t.t_min, t.t_max];
+  }
+  return karte;
+}
+
+// zusatz = { gs: { datum: [tn, tx, rr] }, versatz, stunden, stand }: GeoSphere-Tage ersetzen das Open-Meteo-Archiv, Stunden liefern Flugstunden,
+// stand = standTageKarte(…) ersetzt in d.frost die Open-Meteo-Werte der gemessenen Tage.
 async function holeWetter(lat, lon, zusatz = {}) {
   const hole = async url => { const r = await fetch(url); if (!r.ok) throw new Error(r.status); return r.json(); };
   const gs = zusatz.gs || null, versatz = gs ? zusatz.versatz ?? null : null;
   const jahr = new Date().getFullYear(), ende = iso(new Date(Date.now() - 6 * 864e5)), q = `latitude=${lat}&longitude=${lon}&timezone=auto`;
-  const [fc, ar, aq] = await Promise.all([
+  // Oktober–Dezember: Tiefst-/Höchstwerte seit 1.10. für die Winterbehandlung (92 Tage reichen vom 31.12. bis 30.9.)
+  const herbst = `${jahr}-10-01`, saison = heute() >= herbst;
+  const [fc, ar, aq, fr] = await Promise.all([
     hole(`https://api.open-meteo.com/v1/forecast?${q}&current=temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min,temperature_2m_mean,precipitation_sum,wind_speed_10m_max&past_days=14&forecast_days=7`),
     !gs && ende > `${jahr}-01-01` ? hole(`https://archive-api.open-meteo.com/v1/archive?${q}&start_date=${jahr}-01-01&end_date=${ende}&daily=temperature_2m_mean`).catch(() => null) : null,
-    hole(`https://air-quality-api.open-meteo.com/v1/air-quality?${q}&current=alder_pollen,birch_pollen,grass_pollen,mugwort_pollen,ragweed_pollen`).catch(() => null)]);
+    hole(`https://air-quality-api.open-meteo.com/v1/air-quality?${q}&current=alder_pollen,birch_pollen,grass_pollen,mugwort_pollen,ragweed_pollen`).catch(() => null),
+    saison ? hole(`https://api.open-meteo.com/v1/forecast?${q}&daily=temperature_2m_max,temperature_2m_min&past_days=92&forecast_days=1`).catch(() => null) : null]);
+  // Frost aus Open-Meteo, je Tag ersetzt durch Stand-Werte aus zusatz.stand (unten); GeoSphere zählt für den Frost nicht
+  // (wie im Service Worker, der kein GeoSphere kennt). Lücken bleiben null.
+  // Abruf gescheitert → null (unbekannt), außerhalb der Saison → []
+  const frost = !saison ? [] : !fr?.daily ? null : (fr.daily.time || []).map((datum, i) => ({ datum, tmin: fr.daily.temperature_2m_min?.[i] ?? null, tmax: fr.daily.temperature_2m_max?.[i] ?? null }))
+    .filter(t => t.datum >= herbst && t.datum <= heute());
+  // Werte vom Stand nur für vorhandene Tage; die Karte kann aus dem gespiegelten Zustand kommen, darum jeden Eintrag prüfen
+  const stand = zusatz.stand && typeof zusatz.stand === 'object' ? zusatz.stand : {};
+  let frostStand = 0;
+  for (const t of frost || []) {
+    const w = Object.prototype.hasOwnProperty.call(stand, t.datum) ? stand[t.datum] : null;
+    if (Array.isArray(w) && w.length === 2 && standWertOk(w[0], w[1])) { [t.tmin, t.tmax] = w; t.stand = true; frostStand++; }
+  }
   const mittel = {};
   ar?.daily.time.forEach((d, i) => { if (ar.daily.temperature_2m_mean[i] != null) mittel[d] = ar.daily.temperature_2m_mean[i]; });
   fc.daily.time.forEach((d, i) => { if (fc.daily.temperature_2m_mean[i] != null) mittel[d] = fc.daily.temperature_2m_mean[i]; });
@@ -62,7 +90,7 @@ async function holeWetter(lat, lon, zusatz = {}) {
   if (zusatz.stunden) { const fl = flugstunden(zusatz.stunden); tage.forEach(t => Object.assign(t, fl[t.datum])); }
   // Voraussichtliche Wärmesumme der nächsten Tage laut Vorhersage
   let g = gts; const prognose = tage.filter(t => t.datum > heute()).map(t => ({ datum: t.datum, gts: g += gtsAnteil(t.datum, t.tmittel ?? 0) }));
-  return { gts, fehlend, beginn, quelle: gs ? 'GeoSphere 1 km' : 'Open-Meteo', versatz, verlauf, tage, prognose, pollen: aq?.current || null,
+  return { gts, fehlend, beginn, quelle: gs ? 'GeoSphere 1 km' : 'Open-Meteo', versatz, verlauf, tage, prognose, frost, frostStand, pollen: aq?.current || null,
     jetzt: { temp: fc.current.temperature_2m, feuchte: fc.current.relative_humidity_2m, wind: fc.current.wind_speed_10m, code: fc.current.weather_code } };
 }
 
@@ -141,7 +169,7 @@ const MEILENSTEINE = [
     text: 'Milbenfall erneut messen. Bei mehr als 5 Milben pro Tag zweite Behandlung. Weiselrichtigkeit prüfen, schwache Völker vereinigen.' },
   { id: 'maus', ab: '10-01', bisTag: '11-15', pflanze: 'Laubverfärbung', titel: 'Einwintern: Mäusegitter und Sturmsicherung',
     text: 'Mäusegitter anbringen, Beuten sichern, Futtervorrat am Gewicht prüfen. Völker ab jetzt nicht mehr öffnen.' },
-  { id: 'winter', ab: '11-20', bisTag: '12-31', pflanze: 'etwa 3 Wochen nach dem ersten Frost', titel: 'Winterbehandlung (Oxalsäure)', wetter: 'kalt',
+  { id: 'winterfrost', ab: '10-01', bisTag: '12-31', pflanze: 'etwa 3 Wochen nach einer Kälteperiode', titel: 'Winterbehandlung (Oxalsäure)', wetter: 'kalt',
     text: 'Bei Brutfreiheit einmalig behandeln. Für das Träufeln sollte das Volk eng in der Traube sitzen, also bei Temperaturen um den Gefrierpunkt.' },
 ];
 
@@ -161,10 +189,11 @@ function besterTag(tage, art) {
 }
 
 // Liefert alle Arbeiten für einen Beutentyp mit Stand (kommt / jetzt / vorbei), Zeitprognose und Wetterempfehlung
-// k = Standortfaktor aus eigenen Blühbeobachtungen (1 = Richtwert)
-function meilensteine(beute, d, tag, k = 1) {
+// k = Standortfaktor aus eigenen Blühbeobachtungen (1 = Richtwert); winter = { ein: Einwintern abgehakt, regeln, fest: schon fällig seit }
+function meilensteine(beute, d, tag, k = 1, winter = {}) {
   const md = tag.slice(5), monat = +tag.slice(5, 7), gruppe = beuteGruppe(beute);
   return MEILENSTEINE.map(m0 => {
+    if (m0.id === 'winterfrost') return winterArbeit(m0, d, tag, winter || {});
     const m = m0.von != null ? { ...m0, von: Math.round(m0.von * k), bis: Math.round(m0.bis * k) } : m0;
     const [titel, text] = m.beute ? m.beute[gruppe] : [m.titel, m.text];
     const imGts = m.von != null && d.gts >= m.von && d.gts <= m.bis && monat < 11, imDatum = m.ab != null && md >= m.ab && md <= m.bisTag;
@@ -180,6 +209,71 @@ function meilensteine(beute, d, tag, k = 1) {
     }
     return { id: m.id, titel, text, pflanze: m.pflanze, stand, wann, empf, allgemein: !m.beute };
   });
+}
+
+// ---------- Winterbehandlung nach Frost ----------
+// Kälteperiode (frost Frostnächte in 7 Tagen) startet die Uhr; nach warte Tagen ohne Warmphase (warm Tage tmax > grenze) ist sie fällig,
+// aber nicht vor dem frühesten Datum frueh (MM-TT), weil die Völker davor meist noch brüten
+const WINTER_STANDARD = { frost: 3, warm: 3, warte: 21, grenze: 12, stichtag: '12-20', frueh: '11-15' };
+function winterRegeln(r) {
+  r = r || {};
+  const ganz = (v, a, b) => Number.isInteger(v) && v >= a && v <= b;
+  // Stichtag und frühestes Datum müssen echte Tage sein (kein 31.11.) und im Bereich von–bis liegen
+  const echt = s => /^\d\d-\d\d$/.test(s) && +s.slice(3) >= 1 && +s.slice(3) <= new Date(2000, +s.slice(0, 2), 0).getDate();
+  const tagIn = (v, a, b) => typeof v === 'string' && echt(v) && v >= a && v <= b;
+  return {
+    frost: ganz(r.frost, 1, 7) ? r.frost : WINTER_STANDARD.frost,
+    warm: ganz(r.warm, 1, 14) ? r.warm : WINTER_STANDARD.warm,
+    warte: ganz(r.warte, 7, 42) ? r.warte : WINTER_STANDARD.warte,
+    grenze: typeof r.grenze === 'number' && r.grenze >= 5 && r.grenze <= 20 ? r.grenze : WINTER_STANDARD.grenze,
+    stichtag: tagIn(r.stichtag, '11-15', '12-31') ? r.stichtag : WINTER_STANDARD.stichtag,
+    frueh: tagIn(r.frueh, '10-01', '12-31') ? r.frueh : WINTER_STANDARD.frueh,
+  };
+}
+const plusTage = (datum, n) => { const d = new Date(datum + 'T12:00'); d.setDate(d.getDate() + n); return iso(d); };
+// Zustand nur aus der Tagesliste gerechnet (kein gespeicherter Zähler): tage = [{ datum, tmin, tmax }] seit 1.10., Lücken und null erlaubt
+function winterStand(tage, tag, regeln) {
+  const r = winterRegeln(regeln), jahr = tag.slice(0, 4);
+  // doppelte Tage nur einmal (der erste Eintrag gilt)
+  const gesehen = new Set(), liste = (tage || []).filter(t => t.datum >= jahr + '-10-01' && t.datum <= tag && !gesehen.has(t.datum) && gesehen.add(t.datum)).sort((a, b) => a.datum < b.datum ? -1 : 1);
+  let start = null, nachte = [], warmTage = 0, neu = false, seit = null, grund = null;
+  const inWoche = d => { const von = plusTage(d, -6); return nachte.filter(n => n >= von && n <= d).length; };
+  // brutfrei ab dem späteren Tag von „start + Wartezeit“ und frühestem Datum
+  const frueh = jahr + '-' + r.frueh, abTag = s => { const a = plusTage(s, r.warte); return a > frueh ? a : frueh; };
+  for (const t of liste) {
+    if (start && t.datum >= abTag(start)) { seit = abTag(start); grund = 'brutfrei'; break; }
+    if (t.tmax != null) warmTage = t.tmax > r.grenze ? warmTage + 1 : 0;
+    // neu nur bei laufender Uhr oder Frostnacht in den 7 Tagen davor; gelöscht wird immer
+    if (warmTage >= r.warm && (start || nachte.length)) { neu = !!start || inWoche(t.datum) > 0; start = null; nachte = []; }
+    if (t.tmin != null && t.tmin < 0) nachte.push(t.datum);
+    if (!start && inWoche(t.datum) >= r.frost) { start = t.datum; neu = false; }
+  }
+  if (!seit && start && tag >= abTag(start)) { seit = abTag(start); grund = 'brutfrei'; }
+  else if (!seit && tag.slice(5) >= r.stichtag) { seit = jahr + '-' + r.stichtag; grund = 'stichtag'; }
+  return { stand: seit ? 'faellig' : start ? 'laeuft' : 'zaehlt', frost: inWoche(tag), start, ab: start ? abTag(start) : null, seit, grund, neu };
+}
+// Arbeit „Winterbehandlung“ nach Zustand: sichtbar 1.10.–31.12. ab abgehaktem Einwintern, spätestens 15.11.
+// w.fest = Datum, an dem die App die Fälligkeit dieses Jahr schon festgestellt hat: dann bleibt sie fällig (auch ohne Einwintern)
+const kurzDatum = datum => `${+datum.slice(8)}.${+datum.slice(5, 7)}.`;
+function winterArbeit(m, d, tag, w) {
+  const md = tag.slice(5), aus = (stand, wann, empf = null, seit = null) => ({ id: m.id, titel: m.titel, text: m.text, pflanze: m.pflanze, stand, wann, empf, allgemein: true, seit });
+  if (md < m.ab || md > m.bisTag) return aus('kommt', 'nach dem Einwintern');
+  // nur ein echtes Datum JJJJ-MM-TT aus diesem Jahr zählt (Sicherungen können Unsinn enthalten)
+  const fest = typeof w.fest === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(w.fest) && w.fest.slice(0, 4) === tag.slice(0, 4) ? w.fest : null;
+  if (!fest && !w.ein && md < '11-15') return aus('kommt', 'nach dem Einwintern');
+  // d.frost null = Abruf gescheitert; fehlt es ganz (alter Zwischenspeicher), gilt die leere Liste
+  const r = winterRegeln(w.regeln), s = winterStand(d.frost || [], tag, r);
+  if (!fest && s.stand !== 'faellig') {
+    if (d.frost === null) return aus('kommt', 'Wetterdaten für die Frostzählung fehlen');
+    // Zählstand mit Hinweis, wenn Tage der Zählung am Stand gemessen wurden
+    const vom = d.frostStand > 0 ? ' · Temperatur vom Stand' : '';
+    if (s.stand === 'zaehlt') return aus('kommt', (s.neu ? `Wieder warm – Zählung beginnt neu (${s.frost} von ${r.frost} Frostnächten)` : `Frost zählt: ${s.frost} von ${r.frost} Frostnächten`) + vom);
+    return aus('kommt', `Kälteperiode seit ${kurzDatum(s.start)} – brutfrei voraussichtlich ab ${kurzDatum(s.ab)}` + vom);
+  }
+  const e = besterTag(d.tage, 'kalt');
+  const vor = s.stand !== 'faellig' || s.grund !== 'stichtag' ? '' : s.start ? `Stichtag erreicht – Wartezeit noch nicht um (brutfrei voraussichtlich ab ${kurzDatum(s.ab)}), bitte am Volk prüfen. `
+    : 'Keine Kälteperiode – Brutfreiheit unsicher, bitte am Volk prüfen. ';
+  return aus('jetzt', '', { ...e, text: vor + e.text }, fest || s.seit);
 }
 
 // ---------- Benachrichtigungen ----------
@@ -207,9 +301,10 @@ async function sammleHinweise(st) {
   for (const a of st.aufgaben) if (a.faellig <= tag) liste.push({ key: `a|${a.id}|${a.faellig}`, titel: a.faellig < tag ? 'Aufgabe überfällig' : 'Aufgabe heute fällig', text: a.titel });
   for (const s of st.standorte) {
     if (!s.beuten.length) continue;
-    let d; try { d = await holeWetter(s.lat, s.lon); } catch { continue; }
+    // standTage: von der App gespiegelte Werte vom Stand (fehlt im alten Zustand → nur Open-Meteo)
+    let d; try { d = await holeWetter(s.lat, s.lon, { stand: s.standTage }); } catch { continue; }
     for (const [gruppe, beute] of new Map(s.beuten.map(b => [beuteGruppe(b), b])))
-      for (const m of meilensteine(beute, d, tag, s.k || 1)) if (m.stand === 'jetzt' && !liste.some(h => h.key === hinweisKey(tag, s.id, gruppe, m)))
+      for (const m of meilensteine(beute, d, tag, s.k || 1, { ein: s.ein, regeln: st.winter, fest: s.fest })) if (m.stand === 'jetzt' && !liste.some(h => h.key === hinweisKey(tag, s.id, gruppe, m)))
         liste.push({ key: hinweisKey(tag, s.id, gruppe, m), titel: `${s.name}: ${m.titel}`, text: `${m.pflanze[0].toUpperCase() + m.pflanze.slice(1)}. ${m.text}${m.empf ? ' ' + m.empf.text + '.' : ''}` });
   }
   return liste;
