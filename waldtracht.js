@@ -11,7 +11,9 @@ const WT_QUELLE = 'Wetter: GeoSphere Austria (CC BY 4.0)';
 const WT_ERTRAG_FREIGABE = 'Freigabe Ertragsdaten nötig – die Ernte ist am Handy gespeichert, an den Server ging keine Menge (Stockwaage → Daten teilen)';
 const WT_ANTWORT = { ja: 'Ja, Waldtracht', nein: 'Nein', andere: 'Andere Tracht', melezitose_ja: 'Ja, Melezitose', melezitose_nein: 'Nein' };
 
-const wtSchluessel = (sid, jahr) => 'imkerei-wt-' + sid + '-' + jahr;
+// Schlüssel je Standplatz, Jahr und Konto ('imkerei-wt-<sid>-<jahr>|<server>|<benutzer>', wie satSchluessel): nach einem Kontowechsel
+// nie die Antwort des Vorgängers. Die alte Form ohne Konto wird nie gelesen; wtHolen und satFremdeVergessen räumen sie weg.
+const wtSchluessel = (sid, jahr) => 'imkerei-wt-' + sid + '-' + jahr + satKontoTeil();
 // Letzter Fehler je Standplatz und Jahr ({ text, stufe }) – stufe aus einer 402-Antwort → Schloss statt Text (wie swFehlerVon)
 let wtFehler = {};
 
@@ -20,10 +22,12 @@ async function wtHolen(sid, jahr) {
   if (!satAktiv()) return null;
   await satStufeAuffrischen();
   if (satStufeFehlt()) return null;                          // Stufe bekannt ohne Pro: gar nicht erst fragen
+  try { localStorage.removeItem('imkerei-wt-' + sid + '-' + jahr); } catch {}   // alte Form ohne Konto
   const start = satWiderrufe, k = wtSchluessel(sid, jahr);
   try {
     const d = await quelleCache(k, WT_STUNDE, () => swAbruf(`/api/app/standplatz/${encodeURIComponent(sid)}/waldtracht?jahr=${jahr}`));
     delete wtFehler[k];
+    if (d) wtAbgleich(sid, d).catch(() => {});                // Ernte-Mengen still abgleichen, ohne darauf zu warten (Plan 2026-11-29, Punkt 6)
     return d || null;
   } catch (e) {
     wtFehler[k] = { text: e.message, stufe: e.stufe || null };
@@ -35,11 +39,13 @@ async function wtHolen(sid, jahr) {
 function wtLetzt(sid, jahr) {
   try { return JSON.parse(localStorage.getItem(wtSchluessel(sid, jahr)))?.d || null; } catch { return null; }
 }
-// Phase aus dem Zwischenspeicher (alle Jahre des Standplatzes): { k, eintrag, p } oder null
+// Phase aus dem Zwischenspeicher (alle Jahre des Standplatzes, nur das Konto von jetzt): { k, eintrag, p } oder null
 function wtPhaseSuchen(sid, id) {
+  const vorne = 'imkerei-wt-' + sid + '-', eigen = satKontoTeil();
   for (let i = 0; i < localStorage.length; i++) {
     const k = localStorage.key(i);
-    if (!k?.startsWith('imkerei-wt-' + sid + '-')) continue;
+    // genau 'imkerei-wt-<sid>-<jahr>' + Konto-Teil: keine alte Form, kein anderes Konto, kein Standplatz mit ähnlicher Kennung
+    if (!k?.startsWith(vorne) || !k.endsWith(eigen) || !/^\d{4}$/.test(k.slice(vorne.length, k.length - eigen.length))) continue;
     try { const eintrag = JSON.parse(localStorage.getItem(k)), p = eintrag?.d?.phasen?.find(x => x.id === id); if (p) return { k, eintrag, p }; } catch {}
   }
   return null;
@@ -68,8 +74,12 @@ function wtZeitraum(von, bis) {
 // Gruppe aus dem Grund des Servers: „Raps bis 10.6.“ / „Sonnenblume blüht“ → „Raps“ / „Sonnenblume“
 const wtGruppe = grund => (grund || '').replace(/^teilweise\s+/, '').replace(/\s+(bis\s.*|blüht.*)$/, '').trim() || 'Blüte';
 const wtWald = p => p.zuordnung === 'wald' || p.zuordnung === 'wald_ungeprueft';
+// Linde-Treffer (Server-Grund „evtl. …“) ohne Tracht-Antwort: die Kachel sagt „Tracht … – evtl. Linde (Vorjahr), bitte prüfen“ (Plan 2026-11-29, Punkt 5)
+const wtLindeOffen = p => wtWald(p) && !p.antwort && typeof p.zuordnung_grund === 'string' && p.zuordnung_grund.startsWith('evtl. ');
 function wtPhaseText(p) {
   const kg = zahl(p.kg_je_volk, 1), masse = p.massentracht ? ' (Massentracht)' : '';
+  if (wtLindeOffen(p)) return p.bis ? `Tracht ${wtZeitraum(p.von, p.bis)}, ${kg} kg je Volk${masse} – ${p.zuordnung_grund}, bitte prüfen`
+    : `Tracht seit ${satTag(p.von)}, bisher ${kg} kg je Volk${masse} – ${p.zuordnung_grund}, bitte prüfen`;
   if (wtWald(p)) return p.bis ? `Waldtracht ${wtZeitraum(p.von, p.bis)}, ${kg} kg je Volk${masse}` : `Waldtracht seit ${satTag(p.von)}, bisher ${kg} kg je Volk${masse}`;
   const zunahme = `Zunahme ${wtZeitraum(p.von, p.bis)}`;
   if (p.zuordnung === 'bluete') return `${zunahme}: ${wtGruppe(p.zuordnung_grund)} blüht – keine Waldtracht`;
@@ -96,7 +106,8 @@ function wtPhaseHtml(p, sid) {
   if (!wtWald(p)) return `<li class="leise klein-t">${esc(wtPhaseText(p))}</li>`;
   const knopf = (antwort, aktiv) => `<button class="klein${aktiv ? ' haupt' : ''}" onclick="wtAntwort(${jsText(sid)},${+p.id},${jsText(antwort)})">${WT_ANTWORT[antwort]}</button>`;
   const ernte = sorte => `<button class="klein" onclick="wtErnte(${jsText(sid)},${+p.id},${jsText(sorte)})">In Ernte übernehmen</button>`;
-  const grund = p.zuordnung_grund || (p.zuordnung === 'wald_ungeprueft' ? 'Wald (ungeprüft – keine Satellitenwerte)' : '');
+  // beim offenen Linde-Treffer steht der Grund schon in der Zeile – nicht noch einmal klein dahinter
+  const grund = wtLindeOffen(p) ? '' : p.zuordnung_grund || (p.zuordnung === 'wald_ungeprueft' ? 'Wald (ungeprüft – keine Satellitenwerte)' : '');
   const deine = (a, t) => a ? `<div class="leise klein-t">Deine Antwort: ${WT_ANTWORT[a] || esc(a)}${t ? ' – ' + esc(t) : ''}</div>` : '';
   const mel = !p.melezitose_tag ? '' : `<div style="margin-top:6px">Zementhonig-Verdacht seit ${satTag(p.melezitose_tag)}${p.melezitose_kg != null ? ` (${zahl(p.melezitose_kg, 1)} kg)` : ''} – jetzt schleudern prüfen
       ${deine(p.melezitose_antwort)}
@@ -174,7 +185,10 @@ function wtAufgabe(s, p) {
 }
 
 // ---------- Ernte ----------
-// Ernte-Formular mit Vorschlag (kg je Volk × Völker am Standplatz, änderbar); nach dem Speichern geht die Menge an den Server
+// Plan 2026-11-29 (Punkt 6): eine Ernte aus „In Ernte übernehmen“ trägt den Merker wtPhase = '<sid>:<Phasen-id>' + Konto-Teil
+// (z. B. 'S1:7|<server>|<benutzer>'). Gesendet wird nur über wtErnteSenden: die Summe aller Honig-Ernten mit genau diesem Merker
+// (keine mehr → kg: null), nur zum Konto von jetzt. Ein Fenster gibt es nur direkt nach „In Ernte übernehmen“, sonst still.
+// Ernte-Formular mit Vorschlag (kg je Volk × Völker am Standplatz, änderbar); nach dem Speichern bekommt die Ernte den Merker, die Menge geht an den Server
 function wtErnte(sid, id, sorte) {
   const p = wtPhaseSuchen(sid, id)?.p;
   if (!p) { alert('Die Waldtracht-Werte fehlen am Handy – bitte Potenzial neu laden.'); return; }
@@ -182,18 +196,65 @@ function wtErnte(sid, id, sorte) {
   const voelker = db.voelker.filter(v => v.standortId === sid && v.status !== 'aufgelöst').length;
   const kg = Math.round((p.kg_je_volk || 0) * (voelker || 1) * 10) / 10, jeVolk = `${zahl(p.kg_je_volk, 1)} kg je Volk`;
   const rechnung = voelker ? `${jeVolk} × ${voelker} ${voelker === 1 ? 'Volk' : 'Völker'}` : 'keine Völker am Standplatz eingetragen';
+  const merker = sid + ':' + id + satKontoTeil();
   bearbeiten('ernten', null, { produkt: 'Honig', sorte, standortId: sid, kg, datum: heute(),
     notiz: `${sorte} – Waldtracht ${wtZeitraum(p.von, p.bis)} laut Waage (${rechnung})` },
-  e => wtErnteMelden(sid, id, e.kg));
+  e => {
+    e.wtPhase = merker;                                       // erst hier: der Haken nachher (vor diesem Rückruf) sendet so nichts doppelt
+    speichern();
+    if (!wtNeuZeigen(sid)) render();
+    return wtErnteSenden(merker, { fenster: true });
+  });
 }
-async function wtErnteMelden(sid, id, kg) {
-  if (!wtNeuZeigen(sid)) render();
-  if (typeof kg !== 'number' || !isFinite(kg) || kg < 0) return;
+// Merker zerlegen → { sid, id, konto } oder null (kaputt): Konto-Teil ab dem ersten „|“, davor <sid>:<id> am letzten „:“ getrennt
+function wtMerkerTeile(merker) {
+  if (typeof merker !== 'string') return null;
+  const i = merker.indexOf('|');
+  if (i < 0) return null;
+  const vorne = merker.slice(0, i), j = vorne.lastIndexOf(':');
+  if (j < 0) return null;
+  const sid = vorne.slice(0, j), id = vorne.slice(j + 1);
+  return sid && /^\d+$/.test(id) ? { sid, id: Number(id), konto: merker.slice(i) } : null;
+}
+// Honig-Ernten am Handy mit diesem Merker; Summe der Mengen (nur Zahlen) auf 2 Stellen, ohne Menge → null
+const wtHonigMit = merker => (db.ernten || []).filter(e => e && e.wtPhase === merker && e.produkt === 'Honig');
+function wtErnteSumme(merker) {
+  const l = wtHonigMit(merker).filter(e => typeof e.kg === 'number' && isFinite(e.kg));
+  return l.length ? Math.round(l.reduce((s, e) => s + e.kg, 0) * 100) / 100 : null;
+}
+// Menge der Phase senden (wirft nie) → true, wenn der Server sie angenommen hat. fenster: Fehler als Fenster (nur nach „In Ernte übernehmen“)
+async function wtErnteSenden(merker, { fenster = false } = {}) {
+  const t = wtMerkerTeile(merker);
   try {
-    const j = await swAbruf(`/api/app/standplatz/${encodeURIComponent(sid)}/waldtracht/ernte`, { method: 'POST', body: JSON.stringify({ phase_id: id, kg }) });
-    wtPhaseMerken(sid, id, { ernte_kg: j.ernte_kg ?? kg });
-    wtNeuZeigen(sid);
-  } catch (e) { alert(e.fehler === 'freigabe' || (e.status === 403 && e.fehler !== 'freischaltung') ? WT_ERTRAG_FREIGABE : e.message); }   // 403 ohne Freigabe „Ertragsdaten“ – am Feld erkannt; Konto wartet: dessen Satz
+    if (!t || t.konto !== satKontoTeil()) return false;       // anderes Konto (oder kaputter Merker): nie an eine fremde Phase
+    if (!satAktiv() || satStufeFehlt()) return false;         // abgemeldet, ohne Freigabe „Satellit“ oder ohne Pro: wie wtHolen
+    const kg = wtErnteSumme(merker);
+    const j = await swAbruf(`/api/app/standplatz/${encodeURIComponent(t.sid)}/waldtracht/ernte`, { method: 'POST', body: JSON.stringify({ phase_id: t.id, kg }) });
+    wtPhaseMerken(t.sid, t.id, { ernte_kg: j && typeof j === 'object' && 'ernte_kg' in j ? j.ernte_kg : kg });
+    wtNeuZeigen(t.sid);
+    return true;
+  } catch (e) {
+    // 403 ohne Freigabe „Ertragsdaten“ – am Feld erkannt; Konto wartet: dessen Satz
+    if (fenster) try { alert(e?.fehler === 'freigabe' || (e?.status === 403 && e?.fehler !== 'freischaltung') ? WT_ERTRAG_FREIGABE : e?.message); } catch {}
+    return false;
+  }
+}
+// Abgleich beim Laden der Kachel (statt Warteschlange): weicht die Summe am Handy von ernte_kg des Servers ab, einmal still nachsenden –
+// höchstens einmal je Phase und App-Start, nur wenn am Handy eine Honig-Ernte mit dem Merker liegt (sonst bliebe eine Menge eines
+// anderen Geräts unangetastet). → Zahl der Sendungen
+const wtAbgeglichen = new Set();
+async function wtAbgleich(sid, d) {
+  let n = 0;
+  for (const p of (d && Array.isArray(d.phasen) ? d.phasen : [])) {
+    const merker = sid + ':' + p.id + satKontoTeil();
+    if (wtAbgeglichen.has(merker) || !wtHonigMit(merker).length) continue;
+    const dort = typeof p.ernte_kg === 'number' && isFinite(p.ernte_kg) ? Math.round(p.ernte_kg * 100) / 100 : null;
+    if (wtErnteSumme(merker) === dort) continue;
+    wtAbgeglichen.add(merker);
+    n++;
+    await wtErnteSenden(merker);
+  }
+  return n;
 }
 
 // ---------- Beobachtungen am Baum (Spec 6.3) ----------

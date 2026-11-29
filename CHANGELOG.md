@@ -2,6 +2,39 @@
 
 Neueste Version oben. Die Version steht in der App oben neben „Imkerei“.
 
+## Version 1.9.0 · 29.11.2026 · Zeitraffer läuft weich aus, Waldtracht-Ernte, Probezeit vom Server, gemerkte Werte je Konto
+Geänderte Dateien: app.js, ertrag.js, satellit.js, stockwaage.js, stufe.js, suche.js, waldtracht.js, zeitraffer.js, style.css, sw.js. Stand vor der Änderung: Ordner sicherung-1.8.0 (in Imkerei-sicherungen).
+
+**Zeitraffer und Potenzial (Standplätze → 🍯 Potenzial)**
+
+| Wunsch | Umsetzung |
+|--------|-----------|
+| Wiesen springen im Zeitraffer nicht mehr hart auf grau | ▶ Zeitraffer: Wiesen, Weiden, Klee, Luzerne und die anderen Mähflächen laufen in den letzten 14 Tagen ihrer Blütezeit langsam aus – weniger Honig je Tag, die Fläche wird heller. Danach hell olivgrün mit gestricheltem Rand: „Blüte vorbei – noch nicht gemäht“. Erkennt der Satellit später einen Schnitt, zeigt der Zeitraffer ihn wie gewohnt. |
+| Auch das Ende der Nachblüte soll weich auslaufen | ▶ Zeitraffer: Endet eine Nachblüte von selbst (nach 42 Tagen oder am festen Enddatum), läuft sie in den letzten 14 Tagen genauso aus; beim Antippen „…, Nachblüte läuft aus“. Kommt ein neuer Schnitt, endet sie wie bisher sofort. |
+| Felder wie „Halmfrucht“ oder „Palmkohl“ sind keine Almen | HALMFRUCHT und PALMKOHL gelten nicht mehr als extensive Wiese bzw. Weide. Echte Alm-Namen der AMA zählen weiter als Alm. |
+| „Sonstige Grünlandflächen“ der AMA mitzählen | Diese Flächen (AMA-Code 710) zählen jetzt als extensive Wiese – im Potenzial, auf der Karte und im Zeitraffer. |
+| Bei „Standplatz suchen“ sehen, dass die Entfernung mitgerechnet ist | Standplätze → Standplatz suchen → Punkt prüfen: In der Kachel „Honigpotenzial im Flugradius“ steht klein darunter „Entfernung eingerechnet (ohne: … kg)“ – wie unter 🍯 Potenzial. |
+| Beim Jahrwechsel im Zeitraffer keine alten Zeilen in der Feld-Info | Ist ein Feld angetippt, zeigt die Zeile unter der Karte nach dem Jahrwechsel sofort nur Kultur, Fläche und Gruppe; die Satelliten-Zeilen kommen, sobald das neue Jahr geladen ist. |
+
+**Waldtracht**
+
+| Wunsch | Umsetzung |
+|--------|-----------|
+| Klarer Text, wenn die Waage Tracht meldet und gerade die Linde blüht | Die Kachel Waldtracht zeigt dann z. B. „Tracht … – evtl. Linde (Vorjahr), bitte prüfen“, solange noch keine Antwort gegeben ist; der Grund steht nur einmal da. |
+| Die Ernte soll beim Server ankommen | Nach dem Buchen und nach dem Löschen einer Ernte meldet die App die Menge der Waldtracht-Phase dem Stockwaage-Server nach – auch später, wenn gerade kein Netz da war. Eine Ernte ohne Menge wird als „geerntet, Menge unbekannt“ gemeldet. |
+| Richtiger Name bei Tracht-Meldungen | Stockwaage: Eine Tracht-Meldung trägt den Namen, den der Server mitschickt (Titel, Tabelle, Stockführung). |
+
+**Stockwaage → Konto**
+
+| Wunsch | Umsetzung |
+|--------|-----------|
+| Nach einem Kontowechsel am selben Handy nie die Werte des Vorgängers sehen | Die gemerkten Satelliten- und Waldtracht-Werte je Standplatz und Jahr gehören jetzt zum angemeldeten Konto. Nach dem Anmelden räumt die App fremde und alte gemerkte Werte weg; die eigenen werden einmal neu geholt. |
+| Die Länge der Probezeit soll vom Server kommen | 👤 Konto & Stufe und der Hinweis bei gesperrten Funktionen: Die App fragt den eingetragenen Stockwaage-Server, wie lang die Probezeit ist (bisher fest „30 Tage“). Nimmt der Server gerade keine neuen Konten an, steht das dort, und „Registrieren“ wird nicht angeboten. Ist der Server nicht erreichbar, steht „mit einer Probezeit“. |
+
+Hinweise: Die Saison-Menge im Zeitraffer wird für auslaufende Flächen etwas kleiner (etwa eine Woche Blüte); 🍯 Potenzial und seine Tabelle bleiben gleich. Im laufenden Jahr können schon gezeigte Auslauf-Tage wieder auf voll springen, wenn kurz vor dem Ende doch noch ein Schnitt erkannt wird. Die Probezeit-Auskunft braucht den Stockwaage-Server ab dem Stand vom 29.11.2026.
+
+Geprüft: alle 539 Tests der App am PC grün, Syntax und Dateiliste mit dem Prüfskript, Kurztest im Vorschau-Browser am PC (Version oben, Stockwaage-Anmeldeseite mit Registrieren-Karte, Standplätze; keine Fehler der App in der Konsole). Unabhängige Prüfungen je Bau, keine offenen wichtigen Funde. Nicht geprüft: echtes Handy, Farbeindruck in der Sonne (Olivgrün hebt sich in „Was blüht“ von Wiesen-Grün nur schwach ab), Probezeit-Auskunft vom Handy aus gegen den echten Server.
+
 ## Version 1.8.0 · 25.11.2026 · Zeitraffer der Trachtkarte mit Schnitten und Weide-Treffern, Entfernung zum Stock, Winterbehandlung nach Frost
 Geänderte Dateien: zeitraffer.js (neu), ertrag.js, app.js, fachlogik.js, anpassen.js, stockwaage.js, satellit.js, quellen.js, rechnung.js, index.html, style.css, sw.js. Stand vor der Änderung: Ordner sicherung-1.7.0 (in Imkerei-sicherungen).
 

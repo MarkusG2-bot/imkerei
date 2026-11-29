@@ -9,9 +9,9 @@ const ZR_MAHD = ['wiese_ext', 'wiese_2', 'wiese_int', 'klee', 'kleegras', 'luzer
 const ZR_GELB = ['raps', 'sonnenblume', 'phacelia'];
 const ZR_FRUCHTFOLGE = ['klee', 'kleegras', 'feldfutter'];
 // Grünland, Gehölze, Dauerkulturen – kein Acker.
-// 'robinie': Dauerkultur, Spec 7.4.6 – am Server noch nicht, eigener Arbeitspunkt
+// 'robinie': Dauerkultur, Spec 7.4.6 – am Server gleich (seit dem Sammel-Lauf S2)
 const ZR_KEIN_ACKER_GRUPPE = ['hecke', 'brache', 'wiese_ext', 'wiese_2', 'wiese_int', 'kastanie', 'beeren', 'robinie'];
-const ZR_KEIN_ACKER_NAME = /WIESE|WEIDE|ALM|GRÜNLAND|WALD|FORST|WEIN|HOPFEN|OBST|GEHÖLZ|LANDSCHAFTSELEMENT|CHRISTBAUM|ENERGIEHOLZ|GLÖZ|GRABEN|TEICH|GEWÄCHSHAUS|FOLIENTUNNEL/;
+const ZR_KEIN_ACKER_NAME = /WIESE|WEIDE|(?:^|[^A-ZÄÖÜ])ALM|GRÜNLAND|WALD|FORST|WEIN|HOPFEN|OBST|GEHÖLZ|LANDSCHAFTSELEMENT|CHRISTBAUM|ENERGIEHOLZ|GLÖZ|GRABEN|TEICH|GEWÄCHSHAUS|FOLIENTUNNEL/;
 
 // ---------- Regel-Zahlen an einer Stelle ----------
 // Nachblüte nach dem Schnitt (Spec 7.7.1). menge × Tageswert der ersten Blüte (Tageswert = Saisonwert der Tabelle NEKTAR,
@@ -28,11 +28,12 @@ const NACHBLUETE = {
 };                                                                              // wiese_int, feldfutter: keine Zeile = keine Nachblüte
 const ZR = { von: '03-01', bis: '09-30', tage: 214, gemaeht_tage: 7, gelb_min_tage: 14, stufen: [0.3, 2], ha_toleranz: 0.01,
   annahme_nach_t1: 7, spei_sperre: -1.5, spei_luecke: 7, tempo: [1, 3, 7, 14], tempo_standard: 7, takt_ms: 250, antworten_max: 2,
-  fuellung: 0.75, rand: 2 };
+  fuellung: 0.75, rand: 2,
+  auslauf_tage: 14, auslauf_fuellung: [0.6, 0.45] };   // Spec 2026-11-26: Blüte läuft in den letzten 14 Tagen aus; Füllung Stufe 2 und 3
 
 // Weide (Spec 7.7.1): AMA-Codes Hutweide, Dauerweide, Almweidefläche oder passender Name – nur innerhalb der Wiesen-Gruppen
 const ZR_WEIDE_CODES = [707, 715, 992];
-const ZR_WEIDE_NAME = /DAUERWEIDE|ACKERWEIDE|HUTWEIDE|ALM/;
+const ZR_WEIDE_NAME = /DAUERWEIDE|ACKERWEIDE|HUTWEIDE|(?:^|[^A-ZÄÖÜ])ALM/;
 
 // Art der Nachblüte einer Fläche: 'weide' oder die Gruppe (n.key)
 function nachbluetArt(n) {
@@ -187,7 +188,9 @@ function zrK({ jahr, heuteIso, sat = null, antwort = null, wetter = null, spei =
 // ---------- Rechenkern je Tag (Spec 6.3–6.5, 7.6; Plan E10–E12, E22) ----------
 // Farben an einer Stelle; die Helligkeit steigt bzw. fällt mit der Stufe (Farbschwäche, Sonne)
 // graubraun = abgeweidet bzw. Grün weg (Weide-Rückmeldung), nur bei Tageswert 0
-const ZR_FARBEN = { grau: '#9e9e9e', hellgelb: '#f6e58d', orange: '#f0932b', kraeftig: '#b33c00', braun: '#6d4c2f', hellgrau: '#e0e0e0', graubraun: '#8d7b6a' };
+// vorbei = Blüte vorbei, noch nicht gemäht (Spec 2026-11-26 R9)
+const ZR_FARBEN = { grau: '#9e9e9e', hellgelb: '#f6e58d', orange: '#f0932b', kraeftig: '#b33c00', braun: '#6d4c2f', hellgrau: '#e0e0e0', graubraun: '#8d7b6a',
+  vorbei: '#b0bb84' };
 
 // Blütemonate einer NEKTAR-Zeile als Tag-Index ab 1.3.: vom 1. des ersten bis zum letzten Tag des letzten Monats;
 // T = Tage dazwischen, beide Tage eingeschlossen (wie bluetemonatTage am Server). Ohne Zeile → null
@@ -197,6 +200,27 @@ function zrBluetemonate(zeile) {
   const letzter = new Date(Date.UTC(2001, Number(m[1]), 0)).getUTCDate();   // Tag 0 des Folgemonats = Monatsende
   const von = zrIndex(String(m[0]).padStart(2, '0') + '-01'), bis = zrIndex(String(m[1]).padStart(2, '0') + '-' + String(letzter).padStart(2, '0'));
   return von == null || bis == null || bis < von ? null : { von, bis, T: bis - von + 1 };
+}
+
+// Länge des Auslaufens bei T Tagen Blütemonate: L = min(14, ⌊T ÷ 2⌋) – mindestens die Hälfte bleibt voll (Spec 2026-11-26 R3)
+function zrAuslaufLaenge(T) {
+  return Number.isFinite(T) && T > 0 ? Math.min(ZR.auslauf_tage, Math.floor(T / 2)) : 0;
+}
+// Auslauf am Tag i → { a, s }: a = Faktor (r ÷ (L + 1)), s = Helligkeits-Stufe 1–3 (R5, ganze Zahlen); sonst null
+// (Spec 2026-11-26 R4, R5; r = verbleibende Tage bis zum Ende der Blütemonate, 1…L).
+// p = { auslauf: { ab, L }, bis: letzter Tag } – der Plan (erste Blüte) oder ein Nachblüte-Fenster ({ auslauf, bis: ende })
+function zrAuslauf(p, i) {
+  const x = p?.auslauf;
+  if (!x || !Number.isFinite(i) || p.bis == null || i < x.ab || i > p.bis) return null;
+  const r = p.bis + 1 - i, n = x.L + 1;
+  return { a: r / n, s: 3 * r > 2 * n ? 1 : 3 * r > n ? 2 : 3 };
+}
+// Auslauf eines Nachblüte-Fensters beginn…ende (Spec Nachblüte 2026-11-26 N2, N3): nur, wenn es von selbst endet (Höchstdauer
+// oder festes Enddatum, nicht am nächsten Schnitt, Durchgang oder Umbruch); L wie bei der ersten Blüte = min(14, ⌊Länge ÷ 2⌋)
+// → { ab, L } oder null (auch bei L < 1, also Fenster unter 2 Tagen, und bei geschlossenem Fenster)
+function zrNbAuslauf(beginn, ende, selbst) {
+  const L = selbst && ende >= beginn ? zrAuslaufLaenge(ende - beginn + 1) : 0;
+  return L >= 1 ? { ab: ende - L + 1, L } : null;
 }
 
 // Einmal je Fläche festlegen, wie sie im Zeitraffer rechnet. n = Fläche der App, e = zugeordneter Server-Eintrag (oder null),
@@ -228,6 +252,10 @@ function zrPlan(n, eRoh, k) {
     ? e.s.filter(x => Array.isArray(x) && zrMmtt(x[0]))
       .map(x => ({ i: zrIndex(x[0]), d: x[0], aufwuchs: zrMmtt(x[4]) ? x[4] : null, pm: zrZahl(x[1]) && x[1] > 0 ? x[1] : 0 })).sort((a, b) => a.i - b.i)
     : [];
+  // Weiches Auslaufen (Spec 2026-11-26 R1–R3): Mahd-Gruppe mit Tracht, kein Schnitt am oder vor dem Ende der Blütemonate
+  const aL = bm ? zrAuslaufLaenge(bm.T) : 0;
+  const auslauf = mahdGr && tracht && bm && aL > 0 && art !== 'unbekannt' && !schnitte.some(s => s.i <= bm.bis)
+    ? { ab: bm.bis - aL + 1, L: aL } : null;
   const vegI = zrMmtt(k?.veg?.[key]) ? zrIndex(k.veg[key]) : null;
   // Gelb-Fenster: eigenes e.b, sonst Gruppenfenster – nur bei zugeordneter Fläche (art gelb); Ende ausschließlich,
   // Ende fehlt → Ende der Blütemonate; kürzer als 14 Tage → um das Fenster verlängert (links ⌊(14 − L) / 2⌋, rechts der Rest, E10)
@@ -251,6 +279,8 @@ function zrPlan(n, eRoh, k) {
   // grenze = Tag vor dem nächsten Schnitt bzw. vor dem Umbruch, sonst 30.9.; Beginn = später von (Schnitt + ab) und
   // Aufwuchs A, ohne A angenommen ab t[1] + ZR.annahme_nach_t1; Ende = frühestes von (Beginn + max − 1), nb.ende, grenze.
   // Beginn nach Ende → kein Fenster (beginn > ende), mindest bleibt für „kein Aufwuchs nachgewiesen“.
+  // auslauf (Spec Nachblüte N2): nur, wenn das Ende von selbst kommt – ende < grenze (Höchstdauer oder nb.ende) oder kein nächster
+  // Schnitt und kein Umbruch (grenze = 30.9., dann ist das feste Enddatum maßgeblich). Grenze genau auf ende → hartes Ende.
   const nb = NACHBLUETE[nachbluetArt(n)] ?? null;
   if (nb && tracht && bm && t) {
     const endeNb = zrIndex(nb.ende), endeJahr = zrIndex(ZR.bis);
@@ -261,7 +291,7 @@ function zrPlan(n, eRoh, k) {
       const mindest = s.i + nb.ab, A = s.aufwuchs ? zrIndex(s.aufwuchs) : null;
       const beginn = A != null ? Math.max(mindest, A) : Math.max(mindest, t[1] + ZR.annahme_nach_t1);
       const ende = Math.min(nb.max != null ? beginn + nb.max - 1 : Infinity, endeNb, grenze);
-      s.nachbluete = { mindest, beginn, ende, mitA: A != null };
+      s.nachbluete = { mindest, beginn, ende, mitA: A != null, auslauf: zrNbAuslauf(beginn, ende, ende < grenze || grenze === endeJahr) };
     });
   }
   // Weide-Durchgänge (Teil B, Spec Rückmeldung 4.1/4.4): nur Mahd mit Messung, Server-Weide-Rechnung gelaufen, Klasse weide/mahd
@@ -278,6 +308,7 @@ function zrPlan(n, eRoh, k) {
   const erster = varM[0] ?? null;
   // Nachblüte nach dem Abweiden mit der Weide-Zeile (auch bei 716/717): wie beim Schnitt, mit Tiefpunkt T statt Schnitt-Tag
   // und Aufwuchs A; Grenze = Hochpunkt des nächsten Durchgangs der Variante bzw. Tag vor dem nächsten Schnitt oder Umbruch, sonst 30.9.
+  // auslauf wie beim Schnitt (Spec Nachblüte N2): nur, wenn das Ende von selbst kommt
   const nbNach = V => {
     if (!erster || !V.includes(erster) || !tracht || !bm || !t) return null;
     const nbW = NACHBLUETE.weide, endeJahr = zrIndex(ZR.bis);
@@ -286,10 +317,11 @@ function zrPlan(n, eRoh, k) {
     const mindest = erster.T + nbW.ab;
     const beginn = erster.A != null ? Math.max(mindest, erster.A) : Math.max(mindest, t[1] + ZR.annahme_nach_t1);
     const ende = Math.min(nbW.max != null ? beginn + nbW.max - 1 : Infinity, zrIndex(nbW.ende), grenze);
-    return { mindest, beginn, ende, mitA: erster.A != null };
+    return { mindest, beginn, ende, mitA: erster.A != null, auslauf: zrNbAuslauf(beginn, ende, ende < grenze || grenze === endeJahr) };
   };
   return {
     n, e, art, key, vRaps, G, tracht, wf, fenster, schnitte, ausblickAb,
+    auslauf,                                                           // { ab, L } oder null (Spec 2026-11-26)
     T: bm?.T ?? null, von: bm?.von ?? null, bis: bm?.bis ?? null,
     start: bm ? Math.max(vegI ?? bm.von, bm.von) : null,              // erste Blüte gemessener Wiesen
     t, u,
@@ -359,8 +391,10 @@ function zrSpeiNoetig(je) {
   return false;
 }
 
-// Zustand einer Fläche an einem Tag (MM-TT) → { z, kg (kg/ha und Tag, ohne Entfernung), gemessen, ausblick, annahme?, spei?, grund? }
+// Zustand einer Fläche an einem Tag (MM-TT) → { z, kg (kg/ha und Tag, ohne Entfernung), gemessen, ausblick, annahme?, spei?, grund?, auslauf? }
 // annahme: true = Nachblüte ohne gemessenen Aufwuchs (angenommen); spei = Dürre-Wert des Tages aus zrSpeiAm (nur an Nachblüte-Tagen)
+// auslauf: Helligkeits-Stufe 1–3 an Auslauf-Tagen (Wert schon gekürzt) – erste Blüte und Ende der Nachblüte (Spec Nachblüte N4, N5);
+// z 'vorbei' = Blüte vorbei, noch kein Schnitt (Spec 2026-11-26)
 // Bei vermutetem Raps zusätzlich key: 'raps' (Farbe in zrStil aus der Zeile raps)
 function zrTag(p, tag) {
   const i = zrIndex(tag);
@@ -372,8 +406,13 @@ function zrTag(p, tag) {
   // 1. unbekannt
   if (p.art === 'unbekannt') return aus('unbekannt', 0, false);
   // 2. nur Tabelle bzw. ohne Messung: Blütemonate laut Tabelle, nie gemessen
-  if (p.art === 'tabelle' || p.art === 'ohneMessung')
-    return p.tracht && inBm ? aus('blueht', p.G * p.wf / p.T, false, { grund: p.art }) : aus('nicht', 0, false);
+  // Mahd-Gruppe: in den letzten Tagen weiches Auslaufen, danach grau wie bisher (Spec 2026-11-26 R4, R7)
+  if (p.art === 'tabelle' || p.art === 'ohneMessung') {
+    const al = zrAuslauf(p, i);
+    return p.tracht && inBm
+      ? aus('blueht', p.G * p.wf / p.T * (al ? al.a : 1), false, Object.assign({ grund: p.art }, al ? { auslauf: al.s } : null))
+      : aus('nicht', 0, false);
+  }
   // 3. Mahd – ohne wirkenden Weide-Durchgang genau wie Stufe 1
   if (p.art === 'mahd') {
     const varM = Array.isArray(p.varM) ? p.varM : [];
@@ -389,6 +428,9 @@ function zrTag(p, tag) {
     const zusatz = { kg, wz: o ? 'offen' : M.z !== 'umbruch' && dM && (dM.z === 1 || dM.z === 3) ? 'bestaetigt' : '', phase: o ? (i <= o.T ? 'vor' : 'ab') : '',
       mNb: M.z === 'nachbluete' };
     if (o) Object.assign(zusatz, { z: kg > 0 ? 'weide_halb' : 'weide_offen', gemessen: false });
+    // Weiches Ende der Nachblüte (Korrekturrunde W1): kürzt ein offener Durchgang die Nachblüte nur in M (hart), während sie in O
+    // ausläuft, übernimmt der Tag vor dem Wirkbereich die Stufe aus O – damit Füllung und „…, Nachblüte läuft aus“ zum sinkenden Wert passen
+    else if (M.z === 'nachbluete' && !M.auslauf && O.z === 'nachbluete' && O.auslauf) zusatz.auslauf = O.auslauf;
     return Object.assign({}, M, zusatz);
   }
   // 4. Gelb
@@ -439,22 +481,34 @@ function zrTagMahd(p, V, i, tag) {
       // Dürre sperrt nur mit echtem Tageswert; Trockenheit sonst nur über bodenFaktor (nie zusätzlich × f)
       if (spei && !spei.ausblick && spei.wert <= ZR.spei_sperre) return aus('trocken', 0, rand, extra);
       const fTag = spei ? speiFaktor(spei.wert) : p.f;
-      return aus('nachbluete', NACHBLUETE.weide.menge * p.mitte * bodenFaktor(fTag, p.n?.boden ?? 'mittel') / p.T, rand, extra);
+      // weiches Ende (Spec Nachblüte N4): Faktor al.a und Stufe al.s wie bei der ersten Blüte; Dürre-Sperre geht vor (oben)
+      const al = zrAuslauf({ auslauf: nfW.auslauf, bis: nfW.ende }, i);
+      return aus('nachbluete', NACHBLUETE.weide.menge * p.mitte * bodenFaktor(fTag, p.n?.boden ?? 'mittel') / p.T * (al ? al.a : 1), rand,
+        al ? Object.assign(extra, { auslauf: al.s }) : extra);
     }
     return aus('abgeweidet', 0, best && inT);
   }
   let letzter = null;
   for (const s of p.schnitte) if (s.i <= i) letzter = s;
   if (!letzter) {
-    // Weide ohne einen Schnitt im Jahr: erste Blüte wie Tabelle, nie gemessen
-    if (p.weide && !p.schnitte.length) return p.tracht && inBm ? aus('blueht', p.G / p.T, false) : aus('nicht', 0, false);
-    return p.tracht && p.T != null && i >= p.start && i <= p.bis ? aus('blueht', p.G / p.T, inT) : aus('nicht', 0, inT);
+    // Spec 2026-11-26 R4, R6: in den letzten Tagen der Blütemonate weiches Auslaufen (Faktor al.a, Stufe al.s);
+    // nach bis ohne Schnitt bis zu diesem Tag „vorbei“ (Wert 0) statt „nicht“ – vor dem Blühbeginn bleibt „nicht“.
+    // „vorbei“ nur, wenn die Fläche geblüht haben kann (Prüfung K3): gemessene Wiese mit Blühbeginn start ≤ bis
+    const al = zrAuslauf(p, i), kgB = p.G / p.T * (al ? al.a : 1), extra = al ? { auslauf: al.s } : null;
+    const nachBis = p.tracht && p.T != null && i > p.bis;
+    // Weide ohne einen Schnitt im Jahr: erste Blüte wie Tabelle (ganze Blütemonate), nie gemessen
+    if (p.weide && !p.schnitte.length) return p.tracht && inBm ? aus('blueht', kgB, false, extra) : nachBis ? aus('vorbei', 0, false) : aus('nicht', 0, false);
+    if (p.tracht && p.T != null && i >= p.start && i <= p.bis) return aus('blueht', kgB, inT, extra);
+    return nachBis && p.start <= p.bis ? aus('vorbei', 0, inT) : aus('nicht', 0, inT);
   }
   if (i <= letzter.i + ZR.gemaeht_tage - 1) return aus('gemaeht', 0, inT);
   // Nachblüte im Fenster des letzten Schnitts (Spec 7.7.2–7.7.4). Rand durchgezogen nur mit gemessenem Aufwuchs bis t[1].
   // Ein späterer Durchgang der Variante beendet sie höchstens an seinem Hochpunkt (nimmt sie nie weg, verschiebt sie nicht).
+  // Weiches Ende (Spec Nachblüte N2): nur, wenn kein Durchgang sie kürzt – Hochpunkt am oder vor dem Ende → hart (wie die Grenze
+  // beim Bau des Fensters: Grenze genau auf dem Ende gilt als hart)
   const nf = letzter.nachbluete;
   const dNach = V.find(d => d.H >= letzter.i), nfEnde = nf ? (dNach ? Math.min(nf.ende, dNach.H) : nf.ende) : null;
+  const nfAuslauf = nf && !(dNach && dNach.H <= nf.ende) ? nf.auslauf : null;
   if (nf && i >= nf.beginn && i <= nfEnde) {
     const spei = zrSpeiAm(p.spei, tag);
     const extra = Object.assign({}, nf.mitA ? null : { annahme: true }, spei ? { spei } : null);
@@ -463,7 +517,10 @@ function zrTagMahd(p, V, i, tag) {
     if (spei && !spei.ausblick && spei.wert <= ZR.spei_sperre) return aus('trocken', 0, rand, extra);
     // f = speiFaktor des Tages statt Jahresfaktor – bodenFaktor enthält f schon, nie zusätzlich × f
     const fTag = spei ? speiFaktor(spei.wert) : p.f;
-    return aus('nachbluete', p.nb.menge * p.mitte * bodenFaktor(fTag, p.n?.boden ?? 'mittel') / p.T, rand, extra);
+    // weiches Ende (Spec Nachblüte N4): Faktor al.a und Stufe al.s wie bei der ersten Blüte; Dürre-Sperre geht vor (oben)
+    const al = zrAuslauf({ auslauf: nfAuslauf, bis: nf.ende }, i);
+    return aus('nachbluete', p.nb.menge * p.mitte * bodenFaktor(fTag, p.n?.boden ?? 'mittel') / p.T * (al ? al.a : 1), rand,
+      al ? Object.assign(extra, { auslauf: al.s }) : extra);
   }
   // gemessener Zeitraum, Mindestzeit um, aber kein Aufwuchs gemeldet → „kein Aufwuchs nachgewiesen“ (grau, gemessen)
   if (nf && !nf.mitA && i >= nf.mindest && p.t && i <= p.t[1]) return aus('nichts', 0, inT, { grund: 'keinAufwuchs' });
@@ -485,6 +542,7 @@ function zrAbschnitte(p) {
 // Gemäht immer braun mit dickem gepunktetem Rand, unbekannt hellgrau mit eigenem Muster; sonst Rand gemessen durchgezogen, angenommen gestrichelt
 // Weide-Durchgang: Tageswert 0 bei abweiden/abgeweidet/weide_offen → graubraun; halbe Tage (weide_halb, abweiden mit kg > 0)
 // zählen bei „Was blüht“ als blühend (Kulturfarbe). Der Rand kommt wie immer aus gemessen (offen nie gemessen → gestrichelt).
+// Spec 2026-11-26: Auslauf-Tage mit dünnerer Füllung je Stufe (0,75 / 0,6 / 0,45); 'vorbei' in beiden Arten Olivgrün, Rand immer gestrichelt.
 // „Was blüht“: zählt der Tag als blühend (Kulturfarbe und Eintrag in der Blüh-Liste der Legende)? blueht, nachbluete und die
 // Weide-Tage weide_halb/abweiden mit Wert > 0 (Spec Rückmeldung 4.4, Zeile „Was blüht“). zrStil und zrLegendeHtml nutzen beide diese
 // Regel, damit Füllfarbe und Legende nie verschieden sagen.
@@ -499,8 +557,11 @@ function zrStil(st, n, art) {
   const fillColor = art === 'was'
     ? (bluehtWas ? feldFarbe(st?.key ?? n?.key) : weg ? F.graubraun : F.grau)
     : (weg ? F.graubraun : kg <= 0 ? F.grau : kg < ZR.stufen[0] ? F.hellgelb : kg < ZR.stufen[1] ? F.orange : F.kraeftig);
-  const stil = { weight: ZR.rand, color: '#333', opacity: 1, fillColor, fillOpacity: ZR.fuellung, dashArray: st?.gemessen ? null : '6 4', lineCap: 'round' };
+  // Auslauf-Tage werden in Stufen heller (Spec 2026-11-26 R5): Stufe 1 = ZR.fuellung, 2 und 3 aus ZR.auslauf_fuellung
+  const fillOpacity = st?.auslauf === 2 ? ZR.auslauf_fuellung[0] : st?.auslauf === 3 ? ZR.auslauf_fuellung[1] : ZR.fuellung;
+  const stil = { weight: ZR.rand, color: '#333', opacity: 1, fillColor, fillOpacity, dashArray: st?.gemessen ? null : '6 4', lineCap: 'round' };
   if (z === 'gemaeht') Object.assign(stil, { fillColor: F.braun, dashArray: '1 6', weight: 4, lineCap: 'round' });
+  else if (z === 'vorbei') Object.assign(stil, { fillColor: F.vorbei, dashArray: '6 4' });   // Rand immer gestrichelt (Entscheidung 11)
   else if (z === 'unbekannt') Object.assign(stil, { fillColor: F.hellgrau, dashArray: '10 3 2 3' });
   return stil;
 }
@@ -580,7 +641,8 @@ function zrTagText(n, p, tag) {
     case 'weide_halb': {
       const w = p.klasse !== 'mahd';
       if (st.phase === 'vor') return `${w ? 'wird vermutlich abgeweidet' : 'Grün nimmt ab'} (Versuch) – ${kg()} Honig je Tag, halb gezählt`;
-      if (st.mNb) return `${w ? 'Nachblüte nach dem Abweiden' : 'Nachblüte danach'} (Versuch) – ${kg()} Honig je Tag, halb gezählt`;
+      if (st.mNb) return `${w ? 'Nachblüte nach dem Abweiden' : 'Nachblüte danach'} (Versuch) – ${kg()} Honig je Tag, halb gezählt`
+        + (st.auslauf ? ', Nachblüte läuft aus' : '');   // Spec Nachblüte N6, N7
       return `${w ? 'vermutlich abgeweidet' : 'Grün weg'} (Versuch) – halb gezählt: ${kg()} Honig je Tag`;
     }
     case 'weide_offen': {
@@ -595,10 +657,20 @@ function zrTagText(n, p, tag) {
       if (d && d === p.erster && nf && nf.beginn <= nf.ende && i > nf.ende) return 'bringt nichts – Nachblüte vorbei';
       return `bringt nichts – ${p.klasse !== 'mahd' ? 'abgeweidet' : 'Grün weg'} (von dir bestätigt)`;
     }
-    case 'blueht':
-      if (st.grund) return `blüht laut Tabelle – ${kg()} Honig je Tag`;
-      if (p.art === 'mahd' && p.weide && !p.schnitte.length) return `blüht vermutlich – ${kg()} Honig je Tag (nach Tabelle, nicht gemessen)`;
-      return st.gemessen ? `blüht – ${kg()} Honig je Tag (Richtwert)` : `blüht vermutlich – ${kg()} Honig je Tag (nicht gemessen)`;
+    case 'blueht': {
+      const text = st.grund ? `blüht laut Tabelle – ${kg()} Honig je Tag`
+        : p.art === 'mahd' && p.weide && !p.schnitte.length ? `blüht vermutlich – ${kg()} Honig je Tag (nach Tabelle, nicht gemessen)`
+        : st.gemessen ? `blüht – ${kg()} Honig je Tag (Richtwert)` : `blüht vermutlich – ${kg()} Honig je Tag (nicht gemessen)`;
+      return text + (st.auslauf ? ', Blüte läuft aus' : '');   // Spec 2026-11-26 R10
+    }
+    // Blüte vorbei, noch kein Schnitt (Spec 2026-11-26 R10). Weide ohne Schnitt im Jahr: eine Standweide wird nie gemäht →
+    // „kein Schnitt erkannt“ in allen drei Fällen; eine Weide mit (späterem) Schnitt bekommt den allgemeinen Satz (Prüfung W1)
+    case 'vorbei': {
+      const wo = p.weide && !p.schnitte.length;
+      if (st.ausblick) return wo ? 'Blüte vorbei – kein Schnitt erkannt (Ausblick)' : 'Blüte vorbei – Schnitt noch nicht gesehen (Ausblick)';
+      if (p.t && i > p.t[1]) return `Blüte vorbei – bis ${zrDatum(zrTagVon(p.t[1]))} ${wo ? 'kein Schnitt erkannt' : 'nicht gemäht'} (danach kein Satellit)`;
+      return wo ? 'Blüte vorbei – kein Schnitt erkannt' : 'Blüte vorbei – noch nicht gemäht';
+    }
     case 'nachbluete': {
       const w = st.spei ?? null;
       // Dürre-Wert aus dem Ausblick der Reihe: unter 0 mindert er, ab 0 wird nur mit ihm gerechnet
@@ -606,12 +678,13 @@ function zrTagText(n, p, tag) {
       const index = w ? (w.ausblick ? null : `Dürre-Index 30 Tage: ${stufe(w)}`) : 'ohne Dürre-Index';
       // Nachblüte nach einem Weide-Durchgang: nur das erste Wort ändert sich; Menge aus der Zeile NACHBLUETE.weide
       const wort = st.nachWeide ? (p.klasse !== 'mahd' ? 'Nachblüte nach dem Abweiden' : 'Nachblüte danach') : 'Nachblüte';
-      if (st.annahme) return `${wort} angenommen (nach Wochen, nicht gemessen) – ${kg()} Honig je Tag${minder || ` (${index})`}`;
+      const ausl = st.auslauf ? ', Nachblüte läuft aus' : '';   // Spec Nachblüte N6
+      if (st.annahme) return `${wort} angenommen (nach Wochen, nicht gemessen) – ${kg()} Honig je Tag${minder || ` (${index})`}${ausl}`;
       const m = Number(st.nachWeide ? NACHBLUETE.weide.menge : p.nb?.menge);
       const menge = m === 1 ? null : m === 0.5 ? 'halbe Menge' : Number.isFinite(m) ? `${zahl(m * 100, 0)} % der Menge` : null;
       const nachT = p.t && i > p.t[1] ? 'nach dem letzten Satelliten-Tag' : null;   // Aufwuchs gemessen, der Tag selbst nicht mehr
       const klammer = [menge, index, nachT].filter(Boolean).join('; ');
-      return `${wort} – ${kg()} Honig je Tag${klammer ? ` (${klammer})` : ''}${minder}`;
+      return `${wort} – ${kg()} Honig je Tag${klammer ? ` (${klammer})` : ''}${minder}${ausl}`;
     }
     case 'trocken': {
       const w = st.spei, duerre = w ? `Dürre-Index 30 Tage ${stufe(w)}, ${vzZahl(Number(w.wert))}` : null;
@@ -922,17 +995,25 @@ function zrWeideZustandSetzen(sid, jahr, feld, hoch, tief, z) {
   for (const [n, e] of zr.je.entries()) if (aendern(e)) neu.push([n, e]);
   if (!zr.k) return;
   for (const [n, e] of neu) { zr.plaene.set(n, zrPlan(n, e, zr.k)); zr.stile.delete(n); }
+  zr.vorbei = zrVorbeiMoeglich(zr.plaene);   // vor dem Zeichnen: die Legende fragt zr.vorbei (Prüfung K1)
   zrZeichnen(true);
   // Fußzeile „Nachblüte nur im Zeitraffer …“ nachziehen (eine Antwort kann eine Nachblüte nach dem Abweiden bringen oder wegnehmen)
   const nb = zrNachblueteMoeglich(zr.plaene);
   if (nb !== zr.nachbluete) { zr.nachbluete = nb; zrLeiste(); }
 }
-// Ist im Zeitraffer-Jahr eine Nachblüte möglich – nach einem Schnitt oder nach dem Abweiden (Fenster nbM, Spec Rückmeldung 4.4:
+// Ist im Zeitraffer-Jahr eine Nachblüte möglich – nach einem Schnitt oder nach dem Abweiden (Fenster nbM oder nbO, Spec Rückmeldung 4.4:
 // „die Fußzeile ‚Nachblüte nur im Zeitraffer‘ bleibt“)?
 function zrNachblueteMoeglich(plaene) {
   const offen = f => !!f && f.beginn <= f.ende;
   // nbO dazu: erster Durchgang bestätigt, ein späterer offen → in M zu, in O offen; die halbe Nachblüte zählt mit (Nachprüfung N1)
   return [...(plaene?.values?.() ?? [])].some(p => (p.schnitte ?? []).some(x => offen(x.nachbluete)) || offen(p.nbM) || offen(p.nbO));
+}
+// Wird im Zeitraffer-Jahr eine Fläche wirklich „Blüte vorbei – noch nicht gemäht“? (Spec 2026-11-26 R11, Prüfung K1)
+// Wenn „vorbei“ vorkommt, dann immer am Tag nach bis (es endet nur an Schnitt oder Umbruch). Einmal beim Laden und nach einer
+// Weide-Antwort gerechnet (zr.vorbei), nicht bei jedem Tag-Schritt.
+function zrVorbeiMoeglich(plaene) {
+  return [...(plaene?.values?.() ?? [])].some(p => p?.art === 'mahd' && !!p.auslauf && Number.isInteger(p.bis) && p.bis < ZR.tage - 1
+    && zrTag(p, zrTagVon(p.bis + 1)).z === 'vorbei');
 }
 
 // ---------- Weide-Rückmeldung: Liste „Weide-Treffer“, Leisten-Knopf, Hinweis unter der Karte (Plan A6; Spec Rückmeldung 4.2, 4.6) ----------
@@ -1105,13 +1186,14 @@ function zrWeideHinweisZeigen() {
 // uhr: Zeitgeber; laden/meldung: Abruf läuft, Ladetext; sat: Ergebnis von satFlaechenHolen (oder null);
 // felderId/serverId/felderJahr: gezeigte Collection, Collection des Servers, Jahrgang der gezeigten Liste;
 // felderFehler: eigener Hinweis zur Liste; kopfGrund: 'fehlt' | 'nicht' | 'server' | '' für die Kopfzeile; zugeordnet/von: Zähler aus zrZuordnen; nachbluete: eine Nachblüte ist möglich;
+// vorbei: eine Fläche wird im Jahr wirklich „Blüte vorbei – noch nicht gemäht“ (Legenden-Chip, Spec 2026-11-26 R11);
 // legende: zuletzt geschriebenes HTML der Legende;
 // weideSenden: Sende-Zustand einer Weide-Antwort { schluessel: 'feld|jahr|hoch|tief', zustand: 'laeuft' | 'fehler' | 'hinweis', text } oder null;
 // weideListe: Liste „Weide-Treffer“ offen
 let zr = { an: false, lauf: 0, jahr: null, tag: 0, rest: 0, tempo: ZR.tempo_standard, laeuft: false, art: 'menge',
   felder: [], je: new Map(), plaene: new Map(), k: null, vorjahr: false,
   lagen: null, ebene: null, potWeg: false, stile: new Map(), uhr: null, laden: false, meldung: '', sat: null,
-  felderId: null, serverId: null, felderJahr: null, felderFehler: '', kopfGrund: '', zugeordnet: 0, von: 0, nachbluete: false, legende: '',
+  felderId: null, serverId: null, felderJahr: null, felderFehler: '', kopfGrund: '', zugeordnet: 0, von: 0, nachbluete: false, vorbei: false, legende: '',
   weideSenden: null, weideListe: false };
 // Leaflet-Stil der Fläche am gezeigten Tag; nicht im Zeitraffer (oder Fläche ohne Plan) → null
 function zrStilFuer(n) {
@@ -1222,7 +1304,7 @@ async function zrOeffnen() {
   const h = heute(), J = zrStartjahr(h);
   Object.assign(zr, { an: true, jahr: J, tag: zrStarttag(J, h), rest: 0, tempo: ZR.tempo_standard, laeuft: false, art: 'menge',
     felder: [], je: new Map(), plaene: new Map(), k: null, vorjahr: false, stile: new Map(), sat: null, legende: '',
-    felderId: null, serverId: null, felderJahr: null, felderFehler: '', kopfGrund: '', zugeordnet: 0, von: 0, nachbluete: false, weideListe: false,
+    felderId: null, serverId: null, felderJahr: null, felderFehler: '', kopfGrund: '', zugeordnet: 0, von: 0, nachbluete: false, vorbei: false, weideListe: false,
     // kein alter Sende-Satz (Prüfung A5, K2/W3); eine laufende Sendung bleibt gesperrt – Zeitgrenze und finally geben sie frei (N1)
     weideSenden: zr.weideSenden?.zustand === 'laeuft' ? zr.weideSenden : null });
   zrLegende();   // Umschalter und Kultur-Chips sofort weg
@@ -1240,6 +1322,9 @@ async function zrLaden(jahr) {
   const aktuell = () => gleich() && zrKontoSchluessel() === konto;
   Object.assign(zr, { jahr: J, laden: true, meldung: `Lade Satellitenwerte und Felder ${J} …` });
   zrLeiste(); zrHinweis();
+  // gewählte Fläche: Infobox sofort ohne die Zeilen des alten Jahrs (zrInfoFuer liefert beim Laden nichts, Zeile 1 bleibt)
+  const gew = typeof feldGewaehlt !== 'undefined' ? feldGewaehlt : null;
+  if (gew?.n && typeof feldInfoSchreiben === 'function') { try { feldInfoSchreiben(gew.n); } catch { /* Infobox kommt nach dem Laden */ } }
   const [sat, fl, wetter] = await Promise.all([
     Promise.resolve().then(() => (typeof satHolen === 'function' ? satHolen(sid, J) : null)).catch(() => null),
     Promise.resolve().then(() => (typeof satFlaechenHolen === 'function' ? satFlaechenHolen(sid, J) : { art: 'tabelle', grund: '' }))
@@ -1295,9 +1380,9 @@ async function zrLaden(jahr) {
     }
     const k = zrK({ jahr: J, heuteIso: h, sat, antwort: d, wetter, spei, vorjahr });
     const plaene = new Map(felder.map(n => [n, zrPlan(n, z.je.get(n) ?? null, k)]));
-    const nachbluete = zrNachblueteMoeglich(plaene);
+    const nachbluete = zrNachblueteMoeglich(plaene), vorbei = zrVorbeiMoeglich(plaene);
     Object.assign(zr, { laden: false, meldung: '', felder, je: z.je, plaene, k, vorjahr, sat: fl ?? null, felderId, serverId,
-      felderJahr: Number.isInteger(felderJahr) ? felderJahr : null, felderFehler: fehler, kopfGrund, zugeordnet: z.zugeordnet, von: z.von, nachbluete, stile: new Map() });
+      felderJahr: Number.isInteger(felderJahr) ? felderJahr : null, felderFehler: fehler, kopfGrund, zugeordnet: z.zugeordnet, von: z.von, nachbluete, vorbei, stile: new Map() });
     // frischer Stand des Servers: ein alter Fehler-Satz („Nicht gespeichert …“) gilt nicht mehr; ein Hinweis (409, ersetzt) bleibt (N3)
     if (zr.weideSenden?.zustand === 'fehler') zr.weideSenden = null;
     zrEbene(eigene);
@@ -1364,7 +1449,7 @@ function zrZeichnen(alle = false) {
     if (!p || !lage) continue;
     const st = zrTag(p, tag), kg = Number(st.kg) || 0;
     const stufe = kg <= 0 ? 0 : kg < ZR.stufen[0] ? 1 : kg < ZR.stufen[1] ? 2 : 3;
-    const schluessel = [st.z, stufe, st.gemessen ? 1 : 0, zr.art, st.key ?? p.key, gew?.n === n ? 1 : 0, st.wz ?? ''].join('|');
+    const schluessel = [st.z, stufe, st.auslauf ?? 0, st.gemessen ? 1 : 0, zr.art, st.key ?? p.key, gew?.n === n ? 1 : 0, st.wz ?? ''].join('|');
     if (!alle && zr.stile.get(n) === schluessel) continue;
     zr.stile.set(n, schluessel);
     const stil = zrStil(st, n, zr.art);
@@ -1404,6 +1489,8 @@ function zrLegendeHtml() {
     chips = chip(F.grau, 'blüht nicht') + chip(F.hellgelb, `unter ${s0} kg/ha und Tag`) + chip(F.orange, `${s0} bis unter ${s1} kg/ha und Tag`)
       + chip(F.kraeftig, `ab ${s1} kg/ha und Tag`) + chip(F.braun, `frisch gemäht (${Number(ZR.gemaeht_tage)} Tage)`, ' zr-gemaeht');
   }
+  // Spec 2026-11-26 R11: fester Text, in beiden Farb-Arten, nur wenn eine Fläche wirklich „vorbei“ werden kann
+  if (zr.vorbei) chips += chip(F.vorbei, 'Blüte vorbei – noch nicht gemäht', ' zr-vorbei');
   if (unbekannt) chips += chip(F.hellgrau, 'unbekannt (Acker ohne AMA-Liste)', ' zr-unbekannt');
   // Weide (Plan A6, Spec Rückmeldung 4.6): Chips nur, wenn es im Jahr einen offenen bzw. bestätigten gezeigten Durchgang gibt;
   // mit gezeigtem Durchgang der neue Rand-Satz. Nur feste Texte.

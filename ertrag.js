@@ -25,7 +25,7 @@ const NEKTAR = [
   ['beeren', 'Strauchbeeren', n => /STRAUCHBEEREN|HIMBEER|BROMBEER|HOLUNDER|APFELBEERE|ARONIA/.test(n), 50, 150, [5, 7]],
   ['hecke', 'Hecken und Feldgehölze', n => /HECKE|FELDGEHÖLZ|GEBÜSCH|UFERGEHÖLZ/.test(n), 20, 80, [4, 6]],
   ['brache', 'Brachen und Blühflächen', n => /BRACHE|BLÜHFLÄCHE|BIODIVERSITÄT/.test(n), 10, 50, [5, 9]],
-  ['wiese_ext', 'Extensive Wiesen und Hutweiden', n => /EINMÄHDIG|HUTWEIDE|STREUWIESE|BERGMÄHDER|ALM/.test(n), 10, 40, [5, 7]],
+  ['wiese_ext', 'Extensive Wiesen und Hutweiden', n => /EINMÄHDIG|HUTWEIDE|STREUWIESE|BERGMÄHDER|(?:^|[^A-ZÄÖÜ])ALM/.test(n), 10, 40, [5, 7]],
   ['wiese_2', 'Wiesen mit zwei Nutzungen', n => /ZWEI NUTZUNGEN/.test(n), 5, 20, [5, 6]],
   ['wiese_int', 'Intensive Wiesen und Weiden', n => /DREI UND MEHR|WECHSELWIESE|DAUERWEIDE|ACKERWEIDE/.test(n), 0, 5, [4, 5]],
 ];
@@ -33,7 +33,8 @@ const MONAT = ['', 'Jän', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Se
 // Eigene Richtwerte (unter Anpassen) gehen vor
 const nektarWert = g => db.einstellungen.nektar?.[g[0]] || [g[3], g[4]];
 // AMA-Codes (snar_code) gehen vor dem Namen; am Dienst bestätigt (Raum Ternitz und Semmering, INVEKOS 2025_2)
-const SNAR_CODES = { 359: 'hecke', 360: 'hecke', 701: 'wiese_ext', 707: 'wiese_ext', 715: 'wiese_int', 716: 'wiese_2', 717: 'wiese_int', 721: 'brache', 771: 'brache', 992: 'wiese_ext' };
+// 710 „Sonstige Grünlandflächen“: extensive Wiese (29.11.2026; vorher ohne Gruppe)
+const SNAR_CODES = { 359: 'hecke', 360: 'hecke', 701: 'wiese_ext', 707: 'wiese_ext', 710: 'wiese_ext', 715: 'wiese_int', 716: 'wiese_2', 717: 'wiese_int', 721: 'brache', 771: 'brache', 992: 'wiese_ext' };
 function nektarGruppe(name, code) {
   const k = SNAR_CODES[code];
   return k ? NEKTAR.find(g => g[0] === k) : NEKTAR.find(g => g[2](String(name).toUpperCase()));

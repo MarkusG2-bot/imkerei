@@ -88,6 +88,7 @@ ul.hinweise li.gruen { border-color: var(--gruen); }
 .feld-legende .zr-chip { border: 1px solid var(--rand); background: var(--karte); }
 .feld-legende .zr-chip.zr-gemaeht .farbe { border: 2px dotted #333; }
 .feld-legende .zr-chip.zr-unbekannt .farbe { border: 2px dashed #333; }
+.feld-legende .zr-chip.zr-vorbei .farbe { border: 2px dashed #333; }
 /* Weide-Rückmeldung (Plan A6, Spec Rückmeldung 4.3/4.6): Bausteine in der Infobox, Liste „Weide-Treffer“, Legende */
 .feld-legende .zr-chip.zr-weide-offen .farbe { border: 2px dashed #333; }
 .feld-legende .zr-chip.zr-weide-best .farbe { border: 2px solid #333; }

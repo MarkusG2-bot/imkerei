@@ -23,6 +23,10 @@ const SW_ARTEN = { 1: 'Schwarm', 2: 'Bewegung', 3: 'Umsturz', 4: 'Räuberei-Verd
   29: 'Flugloch-Schieber blockiert', 30: 'Räuberei (Kamera)', 31: 'Hitze im Stock', 32: 'Traube am Wabenende – Futter prüfen',
   33: 'Gefüttert – Flugloch verengt', 34: 'Schieber-Position korrigiert', 35: 'Schieberstellung passt nicht zur Kamera',
   36: 'Waage fehlt – Diebstahl?', 37: 'Waldtracht erkannt', 38: 'Waldtracht zu Ende', 39: 'Zementhonig-Verdacht' };
+// Name einer Meldung: bei Art 37 zählt der Name des Servers (Linde-Treffer: „… – evtl. Linde (Vorjahr), bitte prüfen“, Plan 2026-11-29 Punkt 5)
+function swArtName(e) {
+  return e.art === 37 && typeof e.artname === 'string' && e.artname ? e.artname : SW_ARTEN[e.art] || e.artname || '';
+}
 const SW_BLE = { dienst: '5f6d0001-5a3c-4b8e-9c1a-7c2d3e4f5a6b', info: '5f6d0002-5a3c-4b8e-9c1a-7c2d3e4f5a6b', anfrage: '5f6d0003-5a3c-4b8e-9c1a-7c2d3e4f5a6b',
   daten: '5f6d0004-5a3c-4b8e-9c1a-7c2d3e4f5a6b', status: '5f6d0005-5a3c-4b8e-9c1a-7c2d3e4f5a6b', best: '5f6d0006-5a3c-4b8e-9c1a-7c2d3e4f5a6b' };
 
@@ -400,6 +404,7 @@ async function swAnmelden() {
     const j = await swAbruf('/api/anmelden', { method: 'POST', body: JSON.stringify({ benutzer: benutzer || null, passwort: pw }) });
     swKontoSetzen({ server, benutzer, token: j.token, konto: j.konto }); swReg = null; swFehler = ''; swSchloss = null; swStaende = null;
     if (typeof satFlaechenVergessen === 'function') satFlaechenVergessen();   // Flächen-Antworten eines früheren Kontos nie weiter nutzen
+    if (typeof satFremdeVergessen === 'function') satFremdeVergessen();       // gemerkte Satelliten-Stände anderer bzw. ohne Konto weg
     swAnsicht = swZustand() === 'wartet' ? 'konto' : 'liste';       // wartet auf die Freischaltung: gleich der Satz auf Konto & Stufe
     swPushHinweis = ''; swPushAnmelden().catch(() => {});            // vorhandenes Browser-Abo an die neue Anmeldung hängen (einmal)
   } catch (e) {
@@ -428,6 +433,7 @@ async function swRegistrieren() {
     const wartet = j.wartet === true || j.konto?.zustand === 'wartet';
     swKontoSetzen({ server, benutzer, token: j.token, konto: wartet ? { ...(j.konto || {}), zustand: 'wartet' } : j.konto });
     if (typeof satFlaechenVergessen === 'function') satFlaechenVergessen();   // Flächen-Antworten eines früheren Kontos nie weiter nutzen
+    if (typeof satFremdeVergessen === 'function') satFremdeVergessen();       // gemerkte Satelliten-Stände anderer bzw. ohne Konto weg
     // Stufe samt Lizenz (eigener Server) gleich aus ich – die Registrier-Antwort kennt keine Lizenz; geht das nicht, ihre Stufe
     try { const i = await swAbruf('/api/app/ich'); stufeMerken(i.stufe, i.lizenz); if (i.konto) swKontoSetzen({ ...swKonto(), konto: i.konto }); } catch { stufeMerken(j.stufe); }
     swReg = null; swFehler = ''; swSchloss = null; swStaende = null; swAnsicht = swZustand() === 'wartet' ? 'konto' : 'liste';
@@ -442,7 +448,130 @@ function swServerTippen(wert) {
   const n = $('#sw-ln'), d = $('#sw-ld');
   if (n) n.href = srv + '/nutzungsbedingungen';
   if (d) d.href = srv + '/datenschutz';
+  const a = swAdresse(wert);
+  if (a) swRegKarteNeu(a);                                                // Text aus dem Merker dieser Adresse – Tippen fragt nie
+  else if (reg && !reg.hidden) swRegUnbekannt(srv);                       // Korrekturrunde 2 (N1): kein Text einer anderen Adresse
 }
+// Karte als „unbekannt“ zeichnen (Adresse, die swAdresse nicht annimmt): Felder und Text „mit einer Probezeit“
+function swRegUnbekannt(srv) {
+  const reg = $('#sw-reg');
+  if (!reg) return;
+  if (swRegGezeigt.aus) reg.innerHTML = swRegInnen(srv, swReg || {});
+  else { const t = $('#sw-reg-text'); if (t) t.textContent = swRegText(null); }
+  swRegGezeigt = { srv: '', aus: false };
+}
+// Plan 2026-11-29 kleine Funktionen (Spec 2.4): Probezeit und Registrierung aus /api/status (ohne Token, ohne eigene Kopfzeilen,
+// höchstens einmal am Tag je Adresse). Merker imkerei-sw-probe = { "<Adresse>": { probe_tage, registrierung, t } }, höchstens 10 Adressen.
+// Korrekturrunde 1: ein Tag gilt nur ein gemerktes „an“ mit gültiger Zahl; „aus“ und „unbekannt“ nur 5 Minuten (W2). Nach jedem
+// Abruf 5 Minuten Ruhe je Adresse; ohne beschreibbaren Speicher bleibt der Merker im Arbeitsspeicher (K5).
+const SW_PROBE_SPEICHER = 'imkerei-sw-probe', SW_PROBE_FRAGEN_MS = 864e5, SW_PROBE_GUELTIG_MS = 7 * 864e5, SW_PROBE_FRIST_MS = 5000,
+  SW_PROBE_PAUSE_MS = 5 * 60e3, SW_PROBE_MAX = 10, SW_ADRESSE_MAX = 200;
+const swProbePause = new Map(), swProbeLaeuft = new Set();             // Ruhe nach einem Abruf (bis Zeitpunkt) und laufende Abfragen – nur im Speicher
+let swProbeRam = {};                                                     // Ersatz, wenn localStorage nicht schreibt
+let swRegGezeigt = { srv: '', aus: false };                              // was die Karte #sw-reg gerade zeigt
+// Server-Adresse für die Abfrage: http(s)://, höchstens 200 Zeichen, ohne Zugangsdaten, ohne ? und # (K3); sonst ''
+function swAdresse(wert) {
+  const a = String(wert ?? '').trim().replace(/\/+$/, '');
+  if (a.length > SW_ADRESSE_MAX || !/^https?:\/\/[^\s/?#@]+(\/[^\s?#]*)?$/.test(a)) return '';
+  if (typeof URL === 'function') {
+    try { const u = new URL(a); if (!u.hostname || u.username || u.password || u.search || u.hash) return ''; } catch { return ''; }
+  }
+  return a;
+}
+// Ein Merker-Eintrag geprüft (K4): probe_tage ganze Zahl 0–365, registrierung true/false, sonst je null; t eine Zahl – sonst null
+function swProbeEintrag(m) {
+  if (!m || typeof m !== 'object' || typeof m.t !== 'number' || !Number.isFinite(m.t)) return null;
+  const p = m.probe_tage, r = m.registrierung;
+  return { probe_tage: Number.isInteger(p) && p >= 0 && p <= 365 ? p : null, registrierung: r === true || r === false ? r : null, t: m.t };
+}
+function swProbeAlle() {
+  let o = {};
+  try { const s = JSON.parse(localStorage.getItem(SW_PROBE_SPEICHER)); if (s && typeof s === 'object' && !Array.isArray(s)) o = s; } catch { o = {}; }
+  const alle = { ...o };
+  for (const [k, m] of Object.entries(swProbeRam)) if (!alle[k] || !(alle[k].t >= m.t)) alle[k] = m;   // der jüngere gilt
+  return alle;
+}
+// Merker einer Adresse (geprüft) oder null (keiner, ungültig, älter als 7 Tage, t in der Zukunft)
+function swProbeLesen(srv) {
+  const m = srv ? swProbeEintrag(swProbeAlle()[srv]) : null;
+  if (!m) return null;
+  const alter = Date.now() - m.t;
+  return alter >= 0 && alter <= SW_PROBE_GUELTIG_MS ? m : null;
+}
+function swProbeMerken(srv, j) {
+  const jetzt = Date.now(), eintrag = swProbeEintrag({ probe_tage: j.probe_tage, registrierung: j.registrierung, t: jetzt });
+  // Einträge mit Zeit in der Zukunft gelten nicht und fallen beim Merken heraus (K5); dann die jüngsten 10
+  const alle = Object.entries({ ...swProbeAlle(), [srv]: eintrag }).map(([k, m]) => [k, swProbeEintrag(m)])
+    .filter(([, m]) => m && m.t <= jetzt).sort((x, y) => y[1].t - x[1].t).slice(0, SW_PROBE_MAX);
+  const neu = Object.fromEntries(alle);
+  try { localStorage.setItem(SW_PROBE_SPEICHER, JSON.stringify(neu)); swProbeRam = {}; }
+  catch { swProbeRam = neu; /* Speicher voll oder gesperrt: im Arbeitsspeicher merken */ }
+}
+// Wie lange ein Merker gilt: „an“ mit gültiger Zahl einen Tag, sonst („aus“, „unbekannt“) 5 Minuten (W2)
+const swProbeGiltMs = m => (m.registrierung === true && Number.isInteger(m.probe_tage) ? SW_PROBE_FRAGEN_MS : SW_PROBE_PAUSE_MS);
+// Fragt /api/status, wenn nötig: Merker abgelaufen, keine laufende Abfrage, keine Ruhe. Nie mit Kopfzeilen oder Token.
+function swProbeVielleicht(srv) {
+  if (!srv || swProbeLaeuft.has(srv) || Date.now() < (swProbePause.get(srv) || 0)) return;
+  const m = swProbeLesen(srv);
+  if (m && Date.now() - m.t < swProbeGiltMs(m)) return;
+  swProbeLaeuft.add(srv);
+  const ab = typeof AbortController === 'function' ? new AbortController() : null;
+  let uhr = null;
+  (async () => {
+    try {
+      const antwort = fetch(srv + '/api/status', ab ? { signal: ab.signal } : undefined);
+      if (ab) uhr = setTimeout(() => ab.abort(), SW_PROBE_FRIST_MS);
+      const r = await antwort;
+      if (!r || r.status !== 200) throw new Error('kein 200');
+      const j = await r.json();
+      if (!j || typeof j !== 'object' || Array.isArray(j)) throw new Error('kein JSON-Objekt');
+      swProbeMerken(srv, j);
+      swRegKarteNeu(srv);
+    } catch { /* kein Netz, Frist, kein 200, kein JSON: nichts merken */ }
+    finally { if (uhr != null) clearTimeout(uhr); swProbePause.set(srv, Date.now() + SW_PROBE_PAUSE_MS); swProbeLaeuft.delete(srv); }
+  })();
+}
+function swRegText(m) {
+  const n = m ? m.probe_tage : null;
+  const ende = 'Die Server-Adresse oben gilt auch hier.';
+  if (n === 0) return `Noch kein Konto? Selbst anlegen: registrieren. Ein neues Konto schaltet der Betreiber frei. ${ende}`;
+  if (n === 1) return `Noch kein Konto? Selbst anlegen: registrieren – 1 Tag Pro zum Probieren. Ein neues Konto schaltet der Betreiber frei, der Tag beginnt dann. ${ende}`;
+  if (Number.isInteger(n) && n > 1) return `Noch kein Konto? Selbst anlegen: registrieren – ${n} Tage Pro zum Probieren. Ein neues Konto schaltet der Betreiber frei, die ${n} Tage beginnen dann. ${ende}`;
+  return `Noch kein Konto? Selbst anlegen: registrieren – mit einer Probezeit Pro zum Probieren. Ein neues Konto schaltet der Betreiber frei, die Probezeit beginnt dann. ${ende}`;
+}
+// Text für den Schloss-Hinweis oder '' (Probezeit 0, Registrierung aus)
+function swRegWeg(m) {
+  if (m && (m.registrierung === false || m.probe_tage === 0)) return '';
+  const n = m ? m.probe_tage : null;
+  if (n === 1) return 'registrieren – 1 Tag Pro zum Probieren';
+  if (Number.isInteger(n) && n > 1) return `registrieren – ${Number(n)} Tage Pro zum Probieren`;
+  return 'registrieren – mit einer Probezeit Pro zum Probieren';
+}
+const swRegAus = m => !!m && m.registrierung === false;
+// Inhalt der Karte #sw-reg: Registrierung aus → nur der Satz; sonst Text, Felder, Häkchen, Knopf (Links auf diese Adresse)
+function swRegInnen(srv, r = {}) {
+  const m = swProbeLesen(swAdresse(srv));
+  if (swRegAus(m)) return '<p class="klein-t leise">Dieser Server nimmt keine neuen Konten an – bitte den Betreiber fragen.</p>';
+  return `<h4>Registrieren</h4>
+      <p class="klein-t leise" id="sw-reg-text">${esc(swRegText(m))}</p>
+      <label>Benutzername<input id="sw-rb" value="${esc(r.benutzer || '')}" autocomplete="username" autocapitalize="none"></label>
+      <label>E-Mail<input id="sw-re" type="email" value="${esc(r.email || '')}" autocomplete="email"></label>
+      <label>Passwort (mind. 10 Zeichen)<input id="sw-rpw" type="password" autocomplete="new-password"></label>
+      <label class="check"><input type="checkbox" id="sw-rn"> Ich stimme den <a id="sw-ln" href="${esc(srv)}/nutzungsbedingungen" target="_blank" rel="noopener">Nutzungsbedingungen</a> zu.</label>
+      <label class="check"><input type="checkbox" id="sw-rd"> Ich habe die <a id="sw-ld" href="${esc(srv)}/datenschutz" target="_blank" rel="noopener">Datenschutzerklärung</a> gelesen.</label>
+      <button class="haupt" style="margin-top:10px" onclick="swRegistrieren()">Registrieren</button>`;
+}
+// Nur die Karte neu – und nur, wenn das Adressfeld noch diese Adresse zeigt (getippte Eingaben in anderen Feldern bleiben)
+function swRegKarteNeu(srv) {
+  const feld = $('#sw-server'), reg = $('#sw-reg');
+  if (!srv || !feld || !reg || swAdresse(feld.value) !== srv) return;
+  const m = swProbeLesen(srv), aus = swRegAus(m);
+  if (aus !== swRegGezeigt.aus) reg.innerHTML = swRegInnen(srv, swReg || {});
+  else if (!aus) { const t = $('#sw-reg-text'); if (t) t.textContent = swRegText(m); }
+  swRegGezeigt = { srv, aus };
+}
+// Adressfeld verlassen (onchange): einmal fragen, wenn nötig
+function swServerVerlassen(wert) { swProbeVielleicht(swAdresse(wert)); }
 function swAbmelden() {
   if (!confirm('Vom Stockwaage-Server abmelden? Die Daten am Server bleiben.')) return;
   const k = swKonto();
@@ -1034,12 +1163,12 @@ function swEreignisTabelle(liste, stand) {
   if (!liste?.length) return '<p class="leise klein-t">Keine.</p>';
   return tabelle(['Zeit', 'Volk', 'Ereignis', ''], liste.map(e => {
     const v = swVolkVon(stand, e.volk);
-    const titel = `${SW_ARTEN[e.art] || e.artname || ''} ${e.volk ? 'Volk ' + e.volk : ''}`;
+    const titel = `${swArtName(e)} ${e.volk ? 'Volk ' + e.volk : ''}`;
     const clips = e.clips || (e.clip ? [e.clip] : []);
     const video = clips.length ? clips.map(c => `<button class="klein" title="Video ${c.quelle === 'flugloch' ? 'vom Flugloch' : 'der Übersichtskamera'}" onclick="swVideo(${jsText(c.url)},${jsText(titel)},${Number(e.zeit)},${jsText(c.quelle || '')})">▶ ${c.quelle === 'flugloch' ? 'Flugloch' : 'Übersicht'}</button> `).join('')
       : e.clip_erwartet ? '<span class="leise klein-t" title="Die Kameras laden beim nächsten Handy-Abgleich am Stand hoch">🎥 beim nächsten Besuch</span> ' : '';
     return [new Date(e.zeit * 1000).toLocaleString('de-AT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }),
-      e.volk ? (v ? esc(v.name) : esc(e.volk)) : 'Stand', (e.alarm ? '🚨 ' : '') + esc(SW_ARTEN[e.art] || e.artname || e.art) + (e.wert === 0 && !e.alarm ? ' <span class="leise">– vorbei</span>' : '')
+      e.volk ? (v ? esc(v.name) : esc(e.volk)) : 'Stand', (e.alarm ? '🚨 ' : '') + esc(swArtName(e) || e.art) + (e.wert === 0 && !e.alarm ? ' <span class="leise">– vorbei</span>' : '')
         + (e.lat != null && e.lon != null ? ` <a href="https://www.openstreetmap.org/?mlat=${Number(e.lat)}&amp;mlon=${Number(e.lon)}#map=17/${Number(e.lat)}/${Number(e.lon)}" target="_blank" rel="noopener" title="Position des Masters beim Alarm (GNSS des Modems)">📍 Karte</a>` : ''),
       video + (v && !e.uebernommen ? `<button class="klein" onclick="swUebernehmen(${Number(e.id)},${jsText(stand)})">→ Stockführung</button>` : e.uebernommen ? '<span class="leise klein-t">übernommen</span>' : '')];
   }));
@@ -1106,7 +1235,7 @@ async function swUebernehmen(id, stand) {
   const e = (swStandDaten?.ereignisse || []).concat(swVolkDaten?.ereignisse || []).find(x => x.id === id);
   const v = e && swVolkVon(stand, e.volk);
   if (!v) return;
-  const text = `Waage: ${SW_ARTEN[e.art] || e.artname}${e.art === 1 && e.wert ? ` (${zahl(e.wert / 10, 1)} kg)` : ''}`;
+  const text = `Waage: ${swArtName(e)}${e.art === 1 && e.wert ? ` (${zahl(e.wert / 10, 1)} kg)` : ''}`;
   if (!confirm(`In die Stockführung von ${v.name} eintragen?\n„${text}“`)) return;
   db.durchsichten.push({ id: uid(), volkId: v.id, datum: swDatum(e.zeit).slice(0, 10), notiz: text, quelle: 'waage' });
   speichern();
@@ -1565,14 +1694,15 @@ async function swOrteSenden(melden) {
   for (const o of orte) await swAbruf(`/api/app/stand/${o.waageStand}/ort`, { method: 'POST', body: JSON.stringify({ lat: o.lat, lon: o.lon }) });
   if (melden) alert(orte.length ? `${orte.length} Standort(e) übertragen.` : 'Kein Standplatz mit Waage und Koordinaten – zuerst beim Stand den Standplatz wählen und am Standplatz die Lage eintragen.');
 }
-// Ertrag je Jahr: Honigernte am Standplatz, Mitte des Trachtpotenzials, Völker
+// Ertrag je Jahr: Honigernte am Standplatz, Mitte des Trachtpotenzials, Völker; entf: Randwert der Entfernung, mit dem das
+// Potenzial gerechnet ist (1 = ohne Entfernung, auch alte Jahre ohne Angabe; ohne Potenzial null) – alte und neue Zahlen trennbar
 async function swErtragSenden(melden) {
   let n = 0;
   for (const o of db.standorte.filter(o => o.waageStand)) {
     const jahre = [...new Set([...Object.keys(o.potenzial || {}), ...db.ernten.map(e => e.datum?.slice(0, 4)).filter(Boolean)])].map(jahr => {
       const p = o.potenzial?.[jahr], kg = ernteAm(o, jahr);
       return { jahr: +jahr, ernte_kg: kg || null, potenzial_kg: p ? Math.round((p.min + p.max) / 2) : null,
-        voelker: db.voelker.filter(v => v.standortId === o.id && v.status !== 'aufgelöst').length };
+        voelker: db.voelker.filter(v => v.standortId === o.id && v.status !== 'aufgelöst').length, entf: p ? Number(p.entf ?? 1) : null };
     }).filter(j => j.ernte_kg || j.potenzial_kg);
     if (jahre.length) { await swAbruf(`/api/app/stand/${o.waageStand}/ertrag`, { method: 'POST', body: JSON.stringify({ jahre }) }); n += jahre.length; }
   }
@@ -1695,20 +1825,15 @@ function swEinstiegSeite(a) {
     <div class="karte"><h4>Anmelden</h4>
       <p class="klein-t leise">Einmal je Handy. Die Adresse ist die des Servers (eigener PC über Tailscale Funnel oder die Web-Adresse
         des Anbieters). Benutzername und Passwort: bei der Installation festgelegt oder vom Betreiber erhalten.</p>
-      <label>Server-Adresse<input id="sw-server" value="${esc(adresse)}" placeholder="https://…" oninput="swServerTippen(this.value)"></label>
+      <label>Server-Adresse<input id="sw-server" value="${esc(adresse)}" placeholder="https://…" oninput="swServerTippen(this.value)" onchange="swServerVerlassen(this.value)"></label>
       <label>Benutzername<input id="sw-benutzer" value="${esc(a.benutzer || '')}" autocomplete="username" autocapitalize="none"></label>
       <label>Passwort <input id="sw-pw" type="password" autocomplete="current-password" onkeydown="if(event.key==='Enter')swAnmelden()"></label>
       <p class="klein-t leise">Mit der Anmeldung gilt die <a href="#" onclick="swDatenschutz();return false">Datenschutzerklärung</a> des Servers.</p>
       <button class="haupt" style="margin-top:10px" onclick="swAnmelden()">Anmelden</button></div>
-    <div class="karte" id="sw-reg"${regDa ? '' : ' hidden'}><h4>Registrieren</h4>
-      <p class="klein-t leise">Noch kein Konto? Selbst anlegen: registrieren – 30 Tage Pro zum Probieren. Ein neues Konto schaltet der Betreiber
-        frei, die 30 Tage beginnen dann. Die Server-Adresse oben gilt auch hier.</p>
-      <label>Benutzername<input id="sw-rb" value="${esc(r.benutzer || '')}" autocomplete="username" autocapitalize="none"></label>
-      <label>E-Mail<input id="sw-re" type="email" value="${esc(r.email || '')}" autocomplete="email"></label>
-      <label>Passwort (mind. 10 Zeichen)<input id="sw-rpw" type="password" autocomplete="new-password"></label>
-      <label class="check"><input type="checkbox" id="sw-rn"> Ich stimme den <a id="sw-ln" href="${esc(srv)}/nutzungsbedingungen" target="_blank" rel="noopener">Nutzungsbedingungen</a> zu.</label>
-      <label class="check"><input type="checkbox" id="sw-rd"> Ich habe die <a id="sw-ld" href="${esc(srv)}/datenschutz" target="_blank" rel="noopener">Datenschutzerklärung</a> gelesen.</label>
-      <button class="haupt" style="margin-top:10px" onclick="swRegistrieren()">Registrieren</button></div></div>`;
+    <div class="karte" id="sw-reg"${regDa ? '' : ' hidden'}>${swRegInnen(srv, r)}</div></div>`;
+  // Plan 2026-11-29 kleine Funktionen (Spec 2.4): Text der Karte aus dem Merker; ist er älter als ein Tag oder fehlt, einmal fragen
+  swRegGezeigt = { srv: swAdresse(srv), aus: swRegAus(swProbeLesen(swAdresse(srv))) };
+  if (regDa) swProbeVielleicht(swAdresse(srv));
 }
 async function swPasswort() {
   const alt = $('#sw-pa').value, neu = $('#sw-pn').value;

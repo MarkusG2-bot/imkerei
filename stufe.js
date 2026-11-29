@@ -4,6 +4,7 @@
 // Frisch bis 1 h (danach fragt swLaden neu), brauchbar bis 7 Tage ohne Server, danach gilt Normal. Ohne Anmeldung immer Normal.
 // Liegt t in der Zukunft (Handy-Uhr zurückgestellt): nicht frisch, mehr als 7 Tage voraus veraltet.
 // Wird nach stockwaage.js und satellit.js geladen (vor anpassen.js); stockwaage.js ruft stufe* nur zur Laufzeit, stufe.js nutzt swKonto, esc, $, heute, swSeite, gehe nur zur Laufzeit.
+// Plan 2026-11-29 kleine Funktionen (Spec 2.4): nutzt swProbeLesen, swProbeVielleicht, swAdresse, swRegWeg aus stockwaage.js zur Laufzeit.
 
 const STUFE_SPEICHER = 'imkerei-stufe', STUFE_FRISCH_MS = 3600e3, STUFE_GUELTIG_MS = 7 * 864e5;
 const STUFE_NAMEN = { normal: 'Normal', pro: 'Pro', waage: 'Waage', max: 'Max' };
@@ -85,7 +86,15 @@ function schloss(noetig, was = '') {
 }
 function stufeHinweis(noetig, was = '') {
   const dlg = $('#dlg'), n = stufeName(noetig);
-  const wege = [noetig === 'pro' ? 'registrieren – 30 Tage Pro zum Probieren' : '', 'Stockwaage koppeln – 1 Jahr Max inklusive', 'Betreiber fragen'].filter(Boolean);
+  // Plan 2026-11-29 kleine Funktionen (Spec 2.4): „registrieren“ nur bei Pro, nicht auf einem eigenen Server, mit der Probezeit des
+  // Servers (Merker aus /api/status); fehlt der Merker oder ist er älter als ein Tag, im Hintergrund fragen (ohne Neuzeichnen)
+  let reg = '';
+  if (noetig === 'pro' && !stufeStand().lizenz && typeof swProbeLesen === 'function') {
+    const srv = swAdresse(swKonto().server);
+    reg = swRegWeg(swProbeLesen(srv));
+    swProbeVielleicht(srv);
+  }
+  const wege = [reg, 'Stockwaage koppeln – 1 Jahr Max inklusive', 'Betreiber fragen'].filter(Boolean);
   const jetzt = stufeText(stufeStand());                             // „Pro bis 8.12.“ endet schon mit Punkt
   dlg.innerHTML = `<h2>🔒 Stufe ${n}</h2>${was ? `<p>${esc(was)}</p>` : ''}
     <p>Dafür braucht es die Stufe <b>${n}</b>. Jetzt: ${esc(jetzt)}${jetzt.endsWith('.') ? '' : '.'}</p>

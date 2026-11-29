@@ -1,6 +1,6 @@
 // Service Worker: App funktioniert auch ohne Empfang am Bienenstand und meldet fällige Arbeiten.
 importScripts('fachlogik.js');
-const CACHE = 'imkerei-1.8.0'; // Version der App, wird beim Update gesetzt (gleich wie VERSION in app.js)
+const CACHE = 'imkerei-1.9.0'; // Version der App, wird beim Update gesetzt (gleich wie VERSION in app.js)
 const DATEIEN = ['./', 'index.html', 'style.css', 'fachlogik.js', 'zusatz.js', 'rechnung.js', 'verkauf.js', 'arbeit.js', 'quellen.js', 'ertrag.js', 'suche.js', 'sperrzonen.js', 'fuetter.js', 'stockwaage.js', 'satellit.js', 'stufe.js', 'waldtracht.js', 'zeitraffer.js', 'anpassen.js', 'app.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png',
   'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css', 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js'];
 

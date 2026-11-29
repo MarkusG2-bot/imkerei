@@ -34,8 +34,8 @@ async function suRechnen(i) {
     if (lse.length) { felder.kulturen[LSE_NAME] = lse.reduce((a, n) => a + n.ha, 0); felder.nektarFlaechen.push(...lse); }
     stand('Lade Boden und Wald …');
     const [boden, wald] = await Promise.all([bodenHolen(felder.nektarFlaechen).catch(() => null), waldHolen(p.lat, p.lon, p.r).catch(() => null)]);
-    const { zeilen, rest, min, max, schaetzung } = potRechnen(p, felder, wetter, p.r);
-    p.ergebnis = { jahr, min, max, schaetzung, wald, boden, wetter, zeilen, rest, flaechen: felder.nektarFlaechen };
+    const { zeilen, rest, min, max, ohneMin, ohneMax, entf, schaetzung } = potRechnen(p, felder, wetter, p.r);
+    p.ergebnis = { jahr, min, max, ohneMin, ohneMax, entf, schaetzung, wald, boden, wetter, zeilen, rest, flaechen: felder.nektarFlaechen };
   } catch (e) { p.fehler = suFehlerText(e); }
   finally { p.laeuft = false; }
 }
@@ -105,7 +105,7 @@ function suKachelHtml(p, i) {
   const inhalt = p.laeuft ? `<p class="leise" id="su-stand-${p.nr}">${esc(p.stand || 'Rechne …')}</p>`
     : p.fehler ? `<p class="leer">Konnte nicht gerechnet werden (${esc(p.fehler)}). Bei großem Flugradius dauert es länger – „Neu rechnen“ versuchen.</p>`
     : `<div class="raster">
-        <div class="karte kachel"><b>${zahl(e.min, 0)}–${zahl(e.max, 0)} kg</b>Honigpotenzial im Flugradius (AMA ${e.jahr})</div>
+        <div class="karte kachel"><b>${zahl(e.min, 0)}–${zahl(e.max, 0)} kg</b>Honigpotenzial im Flugradius (AMA ${e.jahr})${e.entf < 1 && e.ohneMax > e.max ? `<div class="leise klein-t">Entfernung eingerechnet (ohne: ${zahl(e.ohneMin, 0)}–${zahl(e.ohneMax, 0)} kg)</div>` : ''}</div>
         <div class="karte kachel"><b>${zahl(e.min / umkreis, 0)}–${zahl(e.max / umkreis, 0)} kg</b>je Volk, geteilt auf ${zahl(umkreis, 0)} Völker im Umkreis (geschätzt aus ${zahl(voelkerdichte())} je km²)</div></div>` +
       tabelle(['Tracht', 'Fläche', 'Blüte', 'Potenzial'], e.zeilen.map(z => [`<b>${esc(z.g[1])}</b>`, zahl(z.ha, 1) + ' ha',
         z.g[5][0] === z.g[5][1] ? MONAT[z.g[5][0]] : `${MONAT[z.g[5][0]]}–${MONAT[z.g[5][1]]}`, `${zahl(z.min * z.fb, 0)}–${zahl(z.max * z.fb, 0)} kg`])) +

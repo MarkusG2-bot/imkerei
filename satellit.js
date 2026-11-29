@@ -154,11 +154,38 @@ async function satPruefen() {
   return satAktiv();
 }
 
+// Schlüssel des Stands je Standplatz und Jahr mit Server und Benutzer (wie SAT_FL): nach einem Kontowechsel nie der Stand des
+// Vorgängers. Ein alter Eintrag ohne Konto ('imkerei-sat-<sid>-<jahr>') wird nie gelesen; satHolen räumt ihn weg.
+// Konto-Teil der Schlüssel: '|<server>|<benutzer>' des Kontos von jetzt (ohne Konto '||'). Auch für die Waldtracht (wtSchluessel).
+function satKontoTeil() {
+  let k = {};
+  try { k = swKonto() || {}; } catch { k = {}; }
+  return '|' + (k.server ?? '') + '|' + (k.benutzer ?? '');
+}
+function satSchluessel(sid, jahr) {
+  return 'imkerei-sat-' + sid + '-' + jahr + satKontoTeil();
+}
+
+// Nach dem Anmelden bzw. Registrieren: Stände je Standplatz und Jahr, die nicht zum Konto von jetzt gehören (alte ohne Konto,
+// anderer Server oder Benutzer), aus dem Speicher nehmen. Die eigenen bleiben; „imkerei-sat“ (Freigabe-Stand) ist nicht gemeint.
+// Gilt ebenso für die Waldtracht-Antworten ('imkerei-wt-<sid>-<jahr>|<server>|<benutzer>', Kleine Reste A1).
+function satFremdeVergessen() {
+  try {
+    const eigen = satKontoTeil(), weg = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const s = localStorage.key(i);
+      if ((s?.startsWith('imkerei-sat-') || s?.startsWith('imkerei-wt-')) && !(s.includes('|') && s.endsWith(eigen) && s.indexOf('|') === s.length - eigen.length)) weg.push(s);
+    }
+    for (const s of weg) localStorage.removeItem(s);
+  } catch { /* Speicher nicht lesbar: nichts zu räumen */ }
+}
+
 async function satHolen(sid, jahr) {
   if (!satAktiv()) return null;
   await satStufeAuffrischen();
   if (satStufeFehlt()) return null;
-  const start = satWiderrufe, schluessel = 'imkerei-sat-' + sid + '-' + jahr;
+  try { localStorage.removeItem('imkerei-sat-' + sid + '-' + jahr); } catch {}   // alter Eintrag ohne Konto
+  const start = satWiderrufe, schluessel = satSchluessel(sid, jahr);
   // Antwort ohne Auswertung nur 1 h merken, damit die ersten Werte nach dem Nachtlauf bald kommen
   try { const alt = JSON.parse(localStorage.getItem(schluessel)); if (alt && !alt.d?.stand && Date.now() - alt.t >= SAT_STUNDE) localStorage.removeItem(schluessel); } catch {}
   try {
@@ -171,9 +198,9 @@ async function satHolen(sid, jahr) {
   }
 }
 
-// Nur aus dem Zwischenspeicher, gleich welchen Alters
+// Nur aus dem Zwischenspeicher, gleich welchen Alters (nur der Stand des Kontos von jetzt)
 function satLetzt(sid, jahr) {
-  try { const d = JSON.parse(localStorage.getItem('imkerei-sat-' + sid + '-' + jahr))?.d; return d && d.stand ? d : null; } catch { return null; }
+  try { const d = JSON.parse(localStorage.getItem(satSchluessel(sid, jahr)))?.d; return d && d.stand ? d : null; } catch { return null; }
 }
 
 // ---------- Schnitte je Fläche für den Zeitraffer (Route …/satellit/flaechen, Spec 7.9) ----------
@@ -322,7 +349,7 @@ async function satBestaetigen(sid, gruppe, jahr, stimmt) {
   try {
     await swAbruf(`/api/app/standplatz/${encodeURIComponent(sid)}/satellit/bestaetigen`, { method: 'POST', body: JSON.stringify({ gruppe, jahr, stimmt }) });
   } catch (e) { alert(e.message); return; }
-  localStorage.removeItem('imkerei-sat-' + sid + '-' + jahr);
+  localStorage.removeItem(satSchluessel(sid, jahr));
   satFlaechenVergessen();   // auch der Stand der Schnitte je Fläche (Zeitraffer) gilt nicht mehr
   potenzial(sid, String(jahr));
 }

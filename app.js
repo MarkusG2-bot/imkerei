@@ -1,5 +1,5 @@
 // ---------- Daten ----------
-const VERSION = '1.8.0'; // wird beim Update gesetzt, muss zu CACHE in sw.js passen
+const VERSION = '1.9.0'; // wird beim Update gesetzt, muss zu CACHE in sw.js passen
 const KEY = 'imkerei-db-v1';
 const leer = () => ({ standorte: [], voelker: [], durchsichten: [], behandlungen: [], ernten: [], lager: [], bewegungen: [], aufgaben: [], wanderungen: [], varroa: [], vorschlaege: {}, einstellungen: {}, visBestaetigt: {}, buchungen: [], investitionen: [], beobachtungen: [], rechnungen: [], verkaeufe: [], abfuellungen: [], arbeitszeiten: [], sperrzonen: [], fuetterungen: [], fuetterRunden: [], waldbeobachtungen: [], winterFaellig: {} });
 let db = laden();
@@ -74,6 +74,17 @@ const SORTEN = ['Blütenhonig', 'Waldhonig', 'Rapshonig', 'Lindenhonig', 'Akazie
 const BUCH_KAT = ['Honigverkauf', 'Wachs / Propolis', 'Völkerverkauf', 'Förderung', 'Futter', 'Behandlungsmittel', 'Gläser & Etiketten', 'Material', 'Königinnen / Völker', 'Fahrtkosten', 'Versicherung / Beiträge', 'Sonstiges'];
 // Die Listen oben sind die Voreinstellung; was angezeigt wird, kommt aus liste(…) (unter „Anpassen“ änderbar)
 
+// Ernte gespeichert bzw. gelöscht: zuerst das Lager wie bisher, dann – nur bei einer Ernte mit Waldtracht-Merker – die neue Summe
+// still an den Server (Plan 2026-11-29, Punkt 6; wtErnteSenden steht in waldtracht.js und wirft nie)
+function ernteNachher(e) {
+  ernteLagern(e);
+  if (e && e.wtPhase && typeof wtErnteSenden === 'function') wtErnteSenden(e.wtPhase);
+}
+function ernteGeloescht(id, alt) {
+  bewegungenZurueck('ernteId', id);
+  if (alt && alt.wtPhase && typeof wtErnteSenden === 'function') wtErnteSenden(alt.wtPhase);
+}
+
 const DEF = {
   standorte: { titel: 'Standplatz', felder: () => [
     { k: 'name', label: 'Name', req: 1, breit: 1 },
@@ -126,7 +137,7 @@ const DEF = {
     { k: 'lagerId', label: 'Aus dem Lager abbuchen', typ: 'select', opts: [['', '– nicht abbuchen –'], ...fuLagerOpts()] },
     { k: 'zustand', label: 'Zustand', typ: 'select', opts: [['gebucht', 'gebucht'], ['vorgebucht', 'vorgebucht (noch nicht gefüttert)']] },
     { k: 'notiz', label: 'Notiz', typ: 'textarea', breit: 1 }] },
-  ernten: { titel: 'Ernte', neu: () => ({ datum: heute(), produkt: 'Honig', insLager: true }), nachher: ernteLagern, geloescht: id => bewegungenZurueck('ernteId', id), felder: () => [
+  ernten: { titel: 'Ernte', neu: () => ({ datum: heute(), produkt: 'Honig', insLager: true }), nachher: ernteNachher, geloescht: ernteGeloescht, felder: () => [
     { k: 'datum', label: 'Datum', typ: 'date', req: 1 },
     { k: 'produkt', label: 'Produkt', typ: 'select', opts: ['Honig', 'Wachs', 'Propolis', 'Pollen', 'Gelée Royale'] },
     { k: 'volkId', label: 'Volk', typ: 'select', opts: [['', '– mehrere / ganzer Stand –'], ...optV()] },
@@ -221,7 +232,7 @@ function bearbeiten(typ, id, vorgabe = {}, danach) {
   const alt = id && db[typ].find(x => x.id === id);
   formular(alt ? `${def.titel} bearbeiten` : `${def.titel} eintragen`, def.felder(), alt || { ...def.neu?.(), ...vorgabe },
     w => { const e = alt ? Object.assign(alt, w) : { id: uid(), ...w }; if (!alt) db[typ].push(e); def.nachher?.(e); speichern(); danach ? danach(e) : render(); },
-    alt && (() => { db[typ] = db[typ].filter(x => x.id !== id); def.geloescht?.(id); speichern(); if (typ === 'voelker') detailVolk = null; render(); }));
+    alt && (() => { db[typ] = db[typ].filter(x => x.id !== id); def.geloescht?.(id, alt); speichern(); if (typ === 'voelker') detailVolk = null; render(); }));
   if (typ === 'durchsichten') { sprachLeiste(); if (typeof swDurchsichtKurz === 'function') swDurchsichtKurz(); }   // Waage: Kurztext der letzten 7 Tage
 }
 
