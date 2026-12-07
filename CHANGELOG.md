@@ -2,6 +2,17 @@
 
 Neueste Version oben. Die Version steht in der App oben neben „Imkerei“.
 
+## Version 1.9.1 · 07.12.2026 · Drei kleine Fehler bei Waldtracht und Konto behoben
+Geänderte Dateien: waldtracht.js, stockwaage.js, app.js, sw.js. Stand vor der Änderung: Ordner sicherung-1.9.0 (in Imkerei-sicherungen).
+
+| Wunsch | Umsetzung |
+|--------|-----------|
+| Waldtracht: Erntemenge soll auch ankommen, wenn das Handy beim Öffnen kein Netz hatte | Potenzial → Waldtracht-Kachel: Ging das Nachsenden der Menge mangels Netz nicht, versucht die App es beim nächsten Öffnen der Kachel wieder (vorher erst nach einem Neustart der App). |
+| Waldtracht: Eine Ernte mit unlesbarer Menge darf die Menge am Server nicht löschen | Ist bei einer Honig-Ernte zur Waldtracht-Phase die Menge keine Zahl (z. B. aus alten Daten), schickt die App keine Menge; nach „In Ernte übernehmen“ erscheint ein Hinweis. |
+| Konto & Stufe: Keine Registrieren-Karte mit dem Text einer falschen Adresse | Die Karte „Registrieren“ erscheint nur, wenn die Server-Adresse gültig ist – beim Tippen und beim Öffnen der Seite. |
+
+Geprüft: App-Tests 541 grün (je Fehler ein neuer Test), Kurztest im Vorschau-Browser. Nicht geprüft: am Handy.
+
 ## Version 1.9.0 · 29.11.2026 · Zeitraffer läuft weich aus, Waldtracht-Ernte, Probezeit vom Server, gemerkte Werte je Konto
 Geänderte Dateien: app.js, ertrag.js, satellit.js, stockwaage.js, stufe.js, suche.js, waldtracht.js, zeitraffer.js, style.css, sw.js. Stand vor der Änderung: Ordner sicherung-1.8.0 (in Imkerei-sicherungen).
 

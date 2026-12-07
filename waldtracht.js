@@ -218,16 +218,23 @@ function wtMerkerTeile(merker) {
 }
 // Honig-Ernten am Handy mit diesem Merker; Summe der Mengen (nur Zahlen) auf 2 Stellen, ohne Menge → null
 const wtHonigMit = merker => (db.ernten || []).filter(e => e && e.wtPhase === merker && e.produkt === 'Honig');
+// W-K8: Menge da, aber keine Zahl (Text aus eingespielten oder alten Daten) → die Summe wäre falsch, nichts senden
+const wtMengeKaputt = merker => wtHonigMit(merker).some(e => e.kg != null && !(typeof e.kg === 'number' && isFinite(e.kg)));
 function wtErnteSumme(merker) {
   const l = wtHonigMit(merker).filter(e => typeof e.kg === 'number' && isFinite(e.kg));
   return l.length ? Math.round(l.reduce((s, e) => s + e.kg, 0) * 100) / 100 : null;
 }
-// Menge der Phase senden (wirft nie) → true, wenn der Server sie angenommen hat. fenster: Fehler als Fenster (nur nach „In Ernte übernehmen“)
+// Menge der Phase senden (wirft nie) → true, wenn der Server sie angenommen hat; null, wenn er nicht erreichbar war (W-K7), sonst false.
+// fenster: Fehler als Fenster (nur nach „In Ernte übernehmen“)
 async function wtErnteSenden(merker, { fenster = false } = {}) {
   const t = wtMerkerTeile(merker);
   try {
     if (!t || t.konto !== satKontoTeil()) return false;       // anderes Konto (oder kaputter Merker): nie an eine fremde Phase
     if (!satAktiv() || satStufeFehlt()) return false;         // abgemeldet, ohne Freigabe „Satellit“ oder ohne Pro: wie wtHolen
+    if (wtMengeKaputt(merker)) {
+      if (fenster) try { alert('Menge einer Ernte ist keine Zahl – an den Server ging keine Menge'); } catch {}
+      return false;
+    }
     const kg = wtErnteSumme(merker);
     const j = await swAbruf(`/api/app/standplatz/${encodeURIComponent(t.sid)}/waldtracht/ernte`, { method: 'POST', body: JSON.stringify({ phase_id: t.id, kg }) });
     wtPhaseMerken(t.sid, t.id, { ernte_kg: j && typeof j === 'object' && 'ernte_kg' in j ? j.ernte_kg : kg });
@@ -236,11 +243,11 @@ async function wtErnteSenden(merker, { fenster = false } = {}) {
   } catch (e) {
     // 403 ohne Freigabe „Ertragsdaten“ – am Feld erkannt; Konto wartet: dessen Satz
     if (fenster) try { alert(e?.fehler === 'freigabe' || (e?.status === 403 && e?.fehler !== 'freischaltung') ? WT_ERTRAG_FREIGABE : e?.message); } catch {}
-    return false;
+    return e?.status == null && e?.stufe == null ? null : false;   // ohne status/stufe: kein Netz (401 meldet ab, ein neuer Versuch sendet dann nichts)
   }
 }
 // Abgleich beim Laden der Kachel (statt Warteschlange): weicht die Summe am Handy von ernte_kg des Servers ab, einmal still nachsenden –
-// höchstens einmal je Phase und App-Start, nur wenn am Handy eine Honig-Ernte mit dem Merker liegt (sonst bliebe eine Menge eines
+// höchstens einmal je Phase und App-Start (ohne Netz bleibt der Versuch fürs nächste Laden offen, W-K7), nur wenn am Handy eine Honig-Ernte mit dem Merker liegt (sonst bliebe eine Menge eines
 // anderen Geräts unangetastet). → Zahl der Sendungen
 const wtAbgeglichen = new Set();
 async function wtAbgleich(sid, d) {
@@ -250,9 +257,9 @@ async function wtAbgleich(sid, d) {
     if (wtAbgeglichen.has(merker) || !wtHonigMit(merker).length) continue;
     const dort = typeof p.ernte_kg === 'number' && isFinite(p.ernte_kg) ? Math.round(p.ernte_kg * 100) / 100 : null;
     if (wtErnteSumme(merker) === dort) continue;
-    wtAbgeglichen.add(merker);
+    wtAbgeglichen.add(merker);                                // schon vor dem Senden: zwei Ladevorgänge zugleich senden nicht doppelt
     n++;
-    await wtErnteSenden(merker);
+    if (await wtErnteSenden(merker) === null) wtAbgeglichen.delete(merker);
   }
   return n;
 }

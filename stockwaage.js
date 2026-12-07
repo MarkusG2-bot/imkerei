@@ -443,22 +443,12 @@ async function swRegistrieren() {
 }
 // Beim Tippen der Server-Adresse: Registrieren zeigen und die Links der Häkchen auf diesen Server stellen
 function swServerTippen(wert) {
-  const srv = String(wert).trim().replace(/\/+$/, ''), reg = $('#sw-reg');
-  if (reg) reg.hidden = !/^https?:\/\/./.test(srv);
+  const srv = String(wert).trim().replace(/\/+$/, ''), reg = $('#sw-reg'), a = swAdresse(wert);
+  if (reg) reg.hidden = !a;                                               // F4-N1: dieselbe Regel wie die Abfrage – nie der Text einer anderen Adresse
   const n = $('#sw-ln'), d = $('#sw-ld');
   if (n) n.href = srv + '/nutzungsbedingungen';
   if (d) d.href = srv + '/datenschutz';
-  const a = swAdresse(wert);
   if (a) swRegKarteNeu(a);                                                // Text aus dem Merker dieser Adresse – Tippen fragt nie
-  else if (reg && !reg.hidden) swRegUnbekannt(srv);                       // Korrekturrunde 2 (N1): kein Text einer anderen Adresse
-}
-// Karte als „unbekannt“ zeichnen (Adresse, die swAdresse nicht annimmt): Felder und Text „mit einer Probezeit“
-function swRegUnbekannt(srv) {
-  const reg = $('#sw-reg');
-  if (!reg) return;
-  if (swRegGezeigt.aus) reg.innerHTML = swRegInnen(srv, swReg || {});
-  else { const t = $('#sw-reg-text'); if (t) t.textContent = swRegText(null); }
-  swRegGezeigt = { srv: '', aus: false };
 }
 // Plan 2026-11-29 kleine Funktionen (Spec 2.4): Probezeit und Registrierung aus /api/status (ohne Token, ohne eigene Kopfzeilen,
 // höchstens einmal am Tag je Adresse). Merker imkerei-sw-probe = { "<Adresse>": { probe_tage, registrierung, t } }, höchstens 10 Adressen.
@@ -1820,7 +1810,7 @@ async function swStufeNeu() {
 // Nach einem Fehler beim Registrieren stehen Adresse, Benutzername und E-Mail wieder da (swReg), das Passwort nicht
 function swEinstiegSeite(a) {
   const r = swReg || {}, adresse = r.server || a.server || '';
-  const srv = String(adresse).replace(/\/+$/, ''), regDa = /^https?:\/\/./.test(srv);
+  const srv = String(adresse).replace(/\/+$/, ''), regDa = !!swAdresse(srv);   // F4-N1: dieselbe Regel wie beim Tippen
   main().innerHTML = kopf('Konto &amp; Stufe') + swFehlerZeile() + `<div class="raster">
     <div class="karte"><h4>Anmelden</h4>
       <p class="klein-t leise">Einmal je Handy. Die Adresse ist die des Servers (eigener PC über Tailscale Funnel oder die Web-Adresse
