@@ -81,7 +81,7 @@ function vzZahl(v, stellen = 1) {
 }
 
 // Quellenangaben für die Fußzeilen (Lizenzen laut Anbieter)
-const QUELLEN = 'Wetter: GeoSphere Austria (CC BY 4.0), Open-Meteo; Boden: eBOD, BFW (CC BY 3.0 AT); Wald: Copernicus HRL, EEA; Felder: AMA INVEKOS';
+const QUELLEN = 'Wetter: GeoSphere Austria (CC BY 4.0), Open-Meteo; Boden: eBOD, BFW (CC BY 3.0 AT); Wald: Copernicus HRL, EEA; Baumarten: BFW (CC BY 4.0); Felder: AMA INVEKOS';
 // Woher die Wärmesumme kommt; ohne quelle (alter Zwischenspeicher) war es Open-Meteo
 function waermeQuelleText(d) {
   return `Wärmesumme: ${d.quelle || 'Open-Meteo'}${d.versatz != null ? `, mit Stationsabgleich ${vzZahl(d.versatz)} °C` : ''}`;

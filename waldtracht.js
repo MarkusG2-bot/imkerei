@@ -65,6 +65,46 @@ function wtNeuZeigen(sid) {
 }
 const wtStandort = sid => db.standorte.find(o => o.id === sid);
 
+// ---------- Plan 2026-11-30 Waldkarte BFW (Spec 6.6) ----------
+// Der Stockwaage-Server zählt den Wald im Flugradius aus der BFW-Baumartenkarte und schickt ihn als Feld wald
+// ({ quelle: 'bfw', wald_ha, wald_pct, nadel_pct, misch_pct, laub_pct, stand } oder null). Ohne wald (älterer Server) bleibt alles wie bisher.
+// Lizenz- und Quellentext der App nur hier (W2)
+const WT_BFW_LIZENZ = 'https://creativecommons.org/licenses/by/4.0/deed.de';
+const WT_BFW_QUELLE = `Datenquelle: © BFW, Baumartenkarte 4 Klassen, <a href="${WT_BFW_LIZENZ}" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>, im Flugradius ausgezählt`;
+// BFW-Teil einer Antwort → { ha, pct, anteile: [nadel, misch, laub] | null, stand } oder null. Server-Werte nur über Number(), stand nur als Text
+function wtBfw(a) {
+  const w = a && a.wald;
+  if (!w || w.quelle !== 'bfw') return null;
+  const zahl = x => (x == null || x === '' ? NaN : Number(x));
+  const ha = zahl(w.wald_ha), pct = zahl(w.wald_pct);
+  if (!Number.isFinite(ha) || !Number.isFinite(pct)) return null;
+  const teile = [w.nadel_pct, w.misch_pct, w.laub_pct].map(zahl);
+  return { ha, pct, anteile: teile.every(Number.isFinite) ? teile : null, stand: typeof w.stand === 'string' && w.stand ? w.stand : '2017–2021' };
+}
+// Fußzeile der Kachel mit Quelle und Lizenz-Link (ohne gültige drei Anteile entfällt der Teil ab dem Doppelpunkt)
+function wtBfwText(b) {
+  const anteile = b.anteile ? `: ${zahl(b.anteile[0], 0)} % Nadelholz, ${zahl(b.anteile[1], 0)} % Mischwald, ${zahl(b.anteile[2], 0)} % Laubholz` : '';
+  return `Wald im Flugradius ${zahl(b.ha, 0)} ha (${zahl(b.pct, 0)} % der Fläche)${anteile} · ${WT_BFW_QUELLE} · Stand ${esc(b.stand)} · Fichte, Tanne, Kiefer nicht unterschieden`;
+}
+// Letzte Waldtracht-Antwort des Standplatzes: laufendes Jahr, sonst Vorjahr – gleich welchen Alters (nur Zwischenspeicher)
+function wtServerAntwort(sid) {
+  const j = +heute().slice(0, 4);
+  return wtLetzt(sid, j) || wtLetzt(sid, j - 1);
+}
+// Nadelwald in % laut Server (BFW oder Handy-Wert, den der Server kennt) oder null; nur über Number()
+function wtNadelServer(sid) {
+  const a = wtServerAntwort(sid), n = a?.nadelwald;
+  if (n == null || n === '') return null;
+  return Number.isFinite(Number(n)) ? Number(n) : null;
+}
+// Hat der Server die BFW-Zahl für diesen Standplatz? Dann fragt das Potenzial die EEA-Waldkarte nicht mehr (ertrag.js).
+// Nur, wenn die Waldtracht-Kachel sie auch zeigen darf (Freigabe nicht gesperrt, Stufe Pro da) – sonst alles wie heute (Prüfung Aufgabe 10, K1)
+function wtBfwDa(sid) {
+  if (typeof satAktiv !== 'function' || !satAktiv()) return false;
+  if (typeof satStufeFehlt === 'function' && satStufeFehlt()) return false;
+  return !!wtBfw(wtServerAntwort(sid));
+}
+
 // ---------- Texte ----------
 // „24.6.–12.7.“, im selben Monat „12.–20.5.“, ohne Ende „seit 24.6.“
 function wtZeitraum(von, bis) {
@@ -117,7 +157,9 @@ function wtPhaseHtml(p, sid) {
     <div class="zeile" style="margin-top:4px">${knopf('ja', p.antwort === 'ja')} ${knopf('nein', p.antwort === 'nein')} ${knopf('andere', p.antwort === 'andere')}${p.antwort === 'ja' ? ' ' + ernte('Waldhonig') : ''}</div>${mel}</li>`;
 }
 // Kachel „Waldtracht“ unter der Satellit-Kachel. wald: Waldanteil der App (EEA, Anteile 0–1) – nur, wenn der Server den Nadelwald nicht kennt.
-// a: Antwort des Servers (Standard: letzter Stand aus dem Zwischenspeicher)
+// a: Antwort des Servers (Standard: letzter Stand aus dem Zwischenspeicher).
+// Plan 2026-11-30 Waldkarte BFW (Spec 6.6): Nadelwald des Servers nur über Number(); schickt der Server wald.quelle 'bfw', steht in der
+// Fußzeile der Wald aus der BFW-Baumartenkarte mit Quelle und Lizenz-Link (statt „Nadelwald im Flugradius …“), auch im Zweig „Zu wenig“.
 function wtKachel(s, jahr, wald, a = wtLetzt(s.id, jahr)) {
   if (!satAktiv()) return `<p class="leise klein-t">${WT_HINWEIS}.</p>`;
   if (satStufeFehlt()) return `<p class="leise klein-t">${schloss('pro', WT_SCHLOSS)} Waldtracht gibt es ab Stufe Pro.</p>`;
@@ -130,13 +172,15 @@ function wtKachel(s, jahr, wald, a = wtLetzt(s.id, jahr)) {
     return `${warnung}<p class="leise klein-t">Waldtracht: ${f ? esc(f.text) : 'Werte werden geladen …'}</p>`;
   }
   const min = a.nadelwald_min ?? WT_NADEL_MIN;
-  const nadel = a.nadelwald ?? (wald?.anteil != null && wald?.nadel != null ? wald.anteil * wald.nadel * 100 : null);
-  if (nadel != null && nadel < min) return `${warnung}<p class="leise klein-t">Zu wenig Nadelwald im Flugradius für Waldtracht (${zahl(nadel, 0)} %, ab ${zahl(min, 0)} %).</p>`;
+  const nServer = a.nadelwald != null && a.nadelwald !== '' && Number.isFinite(Number(a.nadelwald)) ? Number(a.nadelwald) : null;
+  const nadel = nServer ?? (wald?.anteil != null && wald?.nadel != null ? wald.anteil * wald.nadel * 100 : null);
+  const bfw = wtBfw(a);
+  if (nadel != null && nadel < min) return `${warnung}<p class="leise klein-t">Zu wenig Nadelwald im Flugradius für Waldtracht (${zahl(nadel, 0)} %, ab ${zahl(min, 0)} %).${bfw ? ` ${WT_BFW_QUELLE} · Stand ${esc(bfw.stand)}` : ''}</p>`;
   const phasen = a.phasen || [];
   const inhalt = phasen.length ? `<ul class="hinweise">${phasen.map(p => wtPhaseHtml(p, s.id)).join('')}</ul>`
     : !a.stand ? '<p class="leise klein-t">Erkennung braucht eine Stockwaage am Standplatz.</p>'
     : '<p class="leise klein-t">Noch keine Tracht erkannt.</p>';
-  const fuss = [nadel != null ? `Nadelwald im Flugradius ${zahl(nadel, 0)} %` : '', a.wetter_stand ? `Wetter bis ${satTag(a.wetter_stand)}` : '', esc(a.quelle || WT_QUELLE)].filter(Boolean);
+  const fuss = [bfw ? wtBfwText(bfw) : nadel != null ? `Nadelwald im Flugradius ${zahl(nadel, 0)} %` : '',a.wetter_stand ? `Wetter bis ${satTag(a.wetter_stand)}` : '', esc(a.quelle || WT_QUELLE)].filter(Boolean);
   // Grün braucht Läuse im Jahr: die eigene Beobachtung am Handy zählt sofort, sonst die, die der Server schon kennt
   const laeuse = wtBeobachtungZusammenfassung(s.id, a.jahr ?? jahr)?.laeuse;
   const ampel = a.ampel && laeuse ? { ...a.ampel, laeuse } : a.ampel;
@@ -282,7 +326,7 @@ function wtNadel(s) {
 // Knopf in der Standplatz-Liste – dort, wo die Waldtracht-Kachel kommt (angemeldet, Freigabe, Pro) und der Nadelwald nicht bekannt zu klein ist
 function wtBeobachtungKnopf(s) {
   if (!hatKoord(s) || !satAktiv() || satStufeFehlt()) return '';
-  const nadel = wtNadel(s);
+  const nadel = wtNadelServer(s.id) ?? wtNadel(s);            // Server-Wert (BFW oder Handy), sonst Waldkarte am Handy – Spec 6.6
   if (nadel != null && nadel < WT_NADEL_MIN) return '';
   return `<button class="klein" title="Läuse, Ameisen, Honigtau am Baum eintragen" onclick="wtBeobachtung(${jsText(s.id)})">🌲 Beobachtung</button>`;
 }
@@ -324,7 +368,7 @@ function wtBeobachtungZusammenfassung(sid, jahr) {
 }
 
 // ---------- Erinnerung „Zweige auf Läuse prüfen“ ----------
-// Je Standplatz mit Waage und Nadelwald ≥ 20 % (Waldkarte am Handy) am 25.4. und am 10.12.; angelegt ab 14 Tage vorher (bis 30 Tage danach,
+// Je Standplatz mit Waage und Nadelwald ≥ 20 % (Wert des Servers, sonst Waldkarte am Handy) am 25.4. und am 10.12.; angelegt ab 14 Tage vorher (bis 30 Tage danach,
 // falls die App so lange zu war), einmal je Jahr und Termin – Merker db.einstellungen.wtErinnert[sid] = ['2026-04-25', …], auch nach Löschen der Aufgabe.
 // Abschaltbar unter ⚙ Anpassen (einstellungen.wtErinnerung). Rückgabe: Zahl neuer Aufgaben
 const WT_ERINNERUNG = ['04-25', '12-10'];
@@ -337,7 +381,7 @@ function wtErinnerungen() {
   let neu = 0;
   for (const s of db.standorte) {
     if (!s.waageStand) continue;
-    const nadel = wtNadel(s);
+    const nadel = wtNadelServer(s.id) ?? wtNadel(s);          // Server-Wert (BFW oder Handy), sonst Waldkarte am Handy – Spec 6.6
     if (nadel == null || nadel < WT_NADEL_MIN) continue;
     for (const termin of termine) {
       if (tag < wtTagPlus(termin, -14) || tag > wtTagPlus(termin, 30)) continue;

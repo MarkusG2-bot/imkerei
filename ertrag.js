@@ -534,7 +534,9 @@ async function potenzial(sid, jahr) {
   // Waldtracht: immer neu zeichnen – ohne Antwort zeigt die Kachel Hinweis, Schloss oder Fehler
   if (frei && mitWt) frei.then(an => an ? wtHolen(sid, jahr) : null).then(d => potNachladen(lauf, 'wt', d));
   bodenHolen(felder.nektarFlaechen).then(b => potNachladen(lauf, 'boden', b));
-  waldHolen(s.lat, s.lon, r).catch(() => null).then(w => potNachladen(lauf, 'wald', w));
+  // Plan 2026-11-30 (Spec 6.6, F4): mit BFW-Zahl vom Server keine Punkte mehr an die EEA
+  const bfwDa = typeof wtBfwDa === 'function' && wtBfwDa(sid);
+  if (!bfwDa) waldHolen(s.lat, s.lon, r).catch(() => null).then(w => potNachladen(lauf, 'wald', w));
 }
 // Völkerdichte Österreich: rund 456.000 Völker (2021, BMLUK) auf 83.879 km² ≈ 5,4 Völker je km²; unter Anpassen änderbar
 const voelkerdichte = () => db.einstellungen.voelkerdichte ?? 5.4;
@@ -609,6 +611,8 @@ function potZeigen(neueKarte) {
   // Alle Felder auf der Karte (Farbe je Gruppe, dünner Rand): Antippen zeigt die Feld-Info unter der Karte, ab Zoom 15 Kulturname im Feld
   if (neueKarte && karte && window.L) feldEbene(s, felder.flaechen, r);
   const restHa = Object.values(rest).reduce((a, b) => a + b, 0), restTop = Object.entries(rest).sort((a, b) => b[1] - a[1]).slice(0, 6);
+  // Plan 2026-11-30 Waldkarte BFW (Spec 6.6): mit BFW-Zahl in der Waldtracht-Kachel keine EEA-Zeile und kein Halbsatz dazu
+  const eea = wald && !(typeof wtBfw === 'function' && wtBfw(wt));
   info.innerHTML = `<div class="karte" id="pot-karte" style="margin-bottom:12px"><p class="leise klein-t" id="zr-hinweis" hidden></p><div class="kopf" style="margin-bottom:6px"><h4 style="margin:0">Trachtpotenzial ${esc(s.name)} · ${zahl(r)} km</h4>
       <select style="width:auto" onchange="potenzial('${sid}',this.value)">${jahre.map(j => `<option ${j === jahr ? 'selected' : ''}>${j}</option>`).join('')}</select></div>
     <div class="raster">
@@ -627,11 +631,11 @@ function potZeigen(neueKarte) {
     ${mitSat ? (satAktiv() && !satStufeFehlt() ? satKachel(sat, sid, r) : `<p class="leise klein-t">${satHinweis()}.</p>`) : ''}
     ${typeof wtKachel === 'function' ? wtKachel(s, jahr, wald, wt) : ''}
     ${felder.nektarFlaechen.length ? `<p class="leise klein-t">${boden === undefined ? 'Bodenkarte wird geladen …' : bodenText(boden)}</p>` : ''}
-    ${wald ? `<p class="leise klein-t">${waldText(wald)}</p>` : ''}
+    ${eea ? `<p class="leise klein-t">${waldText(wald)}</p>` : ''}
     <p class="klein-t">Ohne nennenswerten Nektar: ${zahl(restHa, 0)} ha${restTop.length ? ` (${restTop.map(([n, ha]) => `${n.toLowerCase()} ${zahl(ha, 0)} ha`).join(', ')} …)` : ''}. Auf der Karte sind alle Felder eingezeichnet, Farben siehe Legende.</p>
     ${swTracht(s, jahr)}${vergleich.length ? '<h4>Abgleich mit deinen Ernten an diesem Standplatz</h4>' + tabelle(['Jahr', 'Potenzial', 'Deine Ernte', 'Anteil'], vergleich.map((x, i) => [x.j, `${zahl(x.p.min, 0)}–${zahl(x.p.max, 0)} kg${entfHinweis(x)}`, zahl(x.kg, 1) + ' kg', zahl(anteile[i] * 100, 0) + ' %']))
       : '<p class="leise klein-t">Sobald Honigernten mit diesem Standplatz eingetragen sind, vergleicht die App sie mit dem Potenzial des jeweiligen Jahres (Jahr oben wählen und berechnen) und schätzt daraus deinen Ertrag.</p>'}
-    <p class="leise klein-t">So ist gerechnet: Fläche je Kultur × Honig-Richtwert je Hektar × Nektarfaktor aus der Trockenheit (Dürreindex SPEI, sonst Niederschlag), je Fläche angepasst an den Wasserspeicher des Bodens.${entf < 1 ? ` Weit entfernte Felder zählen weniger (bis 500 m voll, bei 3 km ${zahl(entf * 100, 0)} % – Faustregel für Flugenergie und Flugzeit, einstellbar unter ⚙ Anpassen).` : ''} Die Richtwerte sind Faustzahlen aus der Literatur und schwanken stark nach Sorte, Boden und Jahr – unter ⚙ Anpassen kannst du sie ändern. Das Potenzial ist die Menge, die die Flächen bestenfalls liefern; was die Völker selbst brauchen und was fremde Völker holen, ist nicht abgezogen. Wald (Honigtau), Gärten und Straßenbäume sind nicht enthalten${wald ? ' – der Waldanteil steht oben nur zur Einordnung, dazu die Trachtkarte' : ''}. INVEKOS Schläge ${jahr} (CC BY 4.0). ${QUELLEN}.${sat ? ' ' + satQuelle(sat) + '.' : ''}</p></div>`;
+    <p class="leise klein-t">So ist gerechnet: Fläche je Kultur × Honig-Richtwert je Hektar × Nektarfaktor aus der Trockenheit (Dürreindex SPEI, sonst Niederschlag), je Fläche angepasst an den Wasserspeicher des Bodens.${entf < 1 ? ` Weit entfernte Felder zählen weniger (bis 500 m voll, bei 3 km ${zahl(entf * 100, 0)} % – Faustregel für Flugenergie und Flugzeit, einstellbar unter ⚙ Anpassen).` : ''} Die Richtwerte sind Faustzahlen aus der Literatur und schwanken stark nach Sorte, Boden und Jahr – unter ⚙ Anpassen kannst du sie ändern. Das Potenzial ist die Menge, die die Flächen bestenfalls liefern; was die Völker selbst brauchen und was fremde Völker holen, ist nicht abgezogen. Wald (Honigtau), Gärten und Straßenbäume sind nicht enthalten${eea ? ' – der Waldanteil steht oben nur zur Einordnung, dazu die Trachtkarte' : ''}. INVEKOS Schläge ${jahr} (CC BY 4.0). ${QUELLEN}.${sat ? ' ' + satQuelle(sat) + '.' : ''}</p></div>`;
   if (typeof zrHinweis === 'function') zrHinweis();   // Satz über der Tabelle, wenn der Zeitraffer ein anderes Jahr zeigt
 }
 

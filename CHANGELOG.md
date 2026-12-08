@@ -2,6 +2,18 @@
 
 Neueste Version oben. Die Version steht in der App oben neben „Imkerei“.
 
+## Version 1.10.0 · 08.12.2026 · Waldanteil aus der BFW-Baumartenkarte
+Geänderte Dateien: waldtracht.js, ertrag.js, quellen.js, app.js, sw.js. Stand vor der Änderung: Ordner sicherung-1.9.1 (in Imkerei-sicherungen).
+
+| Wunsch | Umsetzung |
+|--------|-----------|
+| Waldanteil im Flugradius genauer und mit Quelle | Standplätze → 🍯 Potenzial, Waldtracht-Kachel: Waldanteil im Flugradius aus der BFW-Baumartenkarte, wenn der Stockwaage-Server sie hat – mit Fläche, Anteil und Nadelholz / Mischwald / Laubholz, Quellenangabe © BFW, CC BY 4.0 (Link auf den Lizenztext) und Stand. Hat der Server die BFW-Zahl für einen Standplatz geliefert (ab dem nächsten Öffnen nach der gespeicherten Antwort), fragt das Potenzial die EEA-Waldkarte für diesen Standplatz nicht mehr ab und die EEA-Zeile entfällt – solange die Waldtracht-Kachel freigegeben ist (Stufe Pro, Freigabe „Satellit“). Die Standortsuche fragt die EEA-Waldkarte weiter. |
+| Knopf „🌲 Beobachtung“ und Erinnerung „Zweige auf Läuse prüfen“ nach dem besten Wert | Beide richten sich jetzt nach dem Nadelwald-Wert des Servers (laufendes Jahr, sonst Vorjahr); ohne Server-Wert wie bisher nach der Waldkarte am Handy. |
+
+Hinweise: Ohne die Waldkarte am Server (oder bei älterem Server) zeigt die App genau das Bisherige. In der Sammel-Quellenzeile steht zusätzlich „Baumarten: BFW (CC BY 4.0)“. Die Karte unterscheidet Fichte, Tanne und Kiefer nicht. Ohne Stufe Pro erscheint die EEA-Zeile erst nach dem Nachladen (steht auf der Arbeitsliste).
+
+Geprüft: App-Tests grün, Kurztest im Vorschau-Browser. Nicht geprüft: am Handy (Fußzeile, Link, EEA-Abfrage).
+
 ## Version 1.9.1 · 07.12.2026 · Drei kleine Fehler bei Waldtracht und Konto behoben
 Geänderte Dateien: waldtracht.js, stockwaage.js, app.js, sw.js. Stand vor der Änderung: Ordner sicherung-1.9.0 (in Imkerei-sicherungen).
 
