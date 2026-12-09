@@ -1,5 +1,5 @@
 // ---------- Daten ----------
-const VERSION = '1.11.0'; // wird beim Update gesetzt, muss zu CACHE in sw.js passen
+const VERSION = '1.12.0'; // wird beim Update gesetzt, muss zu CACHE in sw.js passen
 const KEY = 'imkerei-db-v1';
 const leer = () => ({ standorte: [], voelker: [], durchsichten: [], behandlungen: [], ernten: [], lager: [], bewegungen: [], aufgaben: [], wanderungen: [], varroa: [], vorschlaege: {}, einstellungen: {}, visBestaetigt: {}, buchungen: [], investitionen: [], beobachtungen: [], rechnungen: [], verkaeufe: [], abfuellungen: [], arbeitszeiten: [], sperrzonen: [], fuetterungen: [], fuetterRunden: [], waldbeobachtungen: [], winterFaellig: {} });
 let db = laden();
@@ -243,13 +243,13 @@ function gehe(a) { ansicht = a; detailVolk = null; render(); scrollTo(0, 0); }
 function render() {
   if (typeof zrBeenden === 'function') zrBeenden(false);   // Seitenwechsel beendet den Zeitraffer (Takt aus, die Karte wird ohnehin neu gebaut)
   // Menü in der unter „Anpassen“ gewählten Reihenfolge; die offene Seite bleibt sichtbar, auch wenn sie ausgeblendet ist (Standplatz suchen gehört zu Standplätze)
-  const menueAktiv = ansicht === 'suche' ? 'standorte' : ansicht;
+  const menueAktiv = ansicht === 'suche' ? 'standorte' : ansicht === 'wecker' ? 'behandlungen' : ansicht;
   $('#nav').innerHTML = geordnet('menue', true).filter(t => t.an || t.k === menueAktiv).map(t => `<button class="${t.k === menueAktiv ? 'aktiv' : ''}" onclick="gehe('${t.k}')">${t.label}</button>`).join('');
   uhrLeiste();
   stufeAnzeigen();
   if (karte) { karte.remove(); karte = null; }
   ({ start: zeigeStart, standorte: zeigeStandorte, voelker: zeigeVoelker, behandlungen: zeigeBehandlungen, varroa: zeigeVarroa, ernten: zeigeErnten, lager: zeigeLager, verkauf: zeigeVerkauf, finanzen: zeigeFinanzen,
-    vegetation: zeigeVegetation, aufgaben: zeigeAufgaben, arbeit: zeigeArbeit, stockwaage: zeigeStockwaage, daten: zeigeDaten, einstellungen: zeigeEinstellungen, suche: zeigeSuche })[ansicht]();
+    vegetation: zeigeVegetation, aufgaben: zeigeAufgaben, arbeit: zeigeArbeit, stockwaage: zeigeStockwaage, daten: zeigeDaten, einstellungen: zeigeEinstellungen, suche: zeigeSuche, wecker: zeigeWecker })[ansicht]();
 }
 const main = () => $('#main');
 const kopf = (titel, knoepfe = '') => `<div class="kopf"><h2>${titel}</h2><div class="zeile">${knoepfe}</div></div>`;
@@ -632,7 +632,7 @@ async function vzExport() {
 
 // ---------- Bestandsbuch & Ernte ----------
 function zeigeBehandlungen() {
-  main().innerHTML = kopf('Bestandsbuch', `<button onclick="bestandsbuchPdf()">PDF / Drucken</button><button onclick="csvBehandlungen()">CSV exportieren</button><button class="haupt" onclick="bearbeiten('behandlungen')" ${db.voelker.length ? '' : 'disabled'}>+ Behandlung</button>`) +
+  main().innerHTML = kopf('Bestandsbuch', `<button onclick="gehe('wecker')">⏱ Behandlungs-Wecker</button><button onclick="bestandsbuchPdf()">PDF / Drucken</button><button onclick="csvBehandlungen()">CSV exportieren</button><button class="haupt" onclick="bearbeiten('behandlungen')" ${db.voelker.length ? '' : 'disabled'}>+ Behandlung</button>`) +
     '<p class="leise klein-t">Dokumentation der Anwendung von Tierarzneimitteln und biotechnischen Verfahren je Volk.</p>' +
     tabelle(['Beginn', 'Volk', 'Standplatz', 'Mittel / Verfahren', 'Menge', 'Charge', 'Ende', 'Wartezeit', 'Anwender', ''], [...db.behandlungen].sort(nachDatum).map(b => [
       fmtD(b.datum), vName(b.volkId), sName(volk(b.volkId)?.standortId), esc(b.mittel), esc(b.menge), esc(b.charge), fmtD(b.ende), b.wartezeit != null ? `${b.wartezeit} T.` : '–', esc(b.anwender),

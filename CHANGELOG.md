@@ -2,6 +2,21 @@
 
 Neueste Version oben. Die Version steht in der App oben neben „Imkerei“.
 
+## Version 1.12.0 · 09.12.2026 · Behandlungs-Wecker mit Sammelmeldung
+Geänderte Dateien: wecker.js (neu), app.js, index.html, sw.js. Stand vor der Änderung: Ordner sicherung-1.11.0 (in Imkerei-sicherungen).
+
+| Wunsch | Umsetzung |
+|--------|-----------|
+| Beim Behandeln einen Wecker mit 2 einstellbaren Abschnitten, z. B. 2,5 Minuten: nach dem ersten 3-mal läuten, nach dem zweiten noch einmal läuten, dann wieder nur Start drücken | Bestandsbuch → ⏱ Behandlungs-Wecker: große Zeitanzeige, Start. Nach Abschnitt 1 läutet Ton 1 dreimal, nach Abschnitt 2 Ton 2 einmal, danach steht der Wecker wieder auf „Bereit“. Start ist gesperrt, solange er läuft; „Abbrechen“ stoppt ohne zu zählen. |
+| Verschiedene Läut-Töne | Unter „Einstellungen“ für jeden Abschnitt einen von fünf Tönen wählen (Piepen, Glocke, Gong, Hupe, Doppel-Piep), mit „▶ anhören“. Längen 0,5 bis 30 Minuten, Komma oder Punkt. |
+| Ein Volk nach dem anderen behandeln, nicht jedes Mal das Volk auswählen, am Ende eine Sammelmeldung für den ganzen Stand | Der Wecker zählt die Durchgänge. „✔ Stand fertig“: Standplatz wählen, alle Völker dort sind angehakt, Mittel, Menge, Charge usw. einmal eintragen → je angehaktem Volk eine Zeile im Bestandsbuch. Passt die Zahl der Durchgänge nicht zu den angehakten Völkern, steht ein gelber Hinweis da. Danach steht der Zähler wieder auf 0. |
+| (dazu) Nichts verpassen, wenn der Ton nicht zu hören war | Über der Zeit steht „Abschnitt 1 vorbei um 14:32“ bzw. „Abschnitt 2 vorbei um …“, bis zum nächsten Start. |
+
+Hinweise: Der Wecker läutet nur, solange die App offen ist – der Bildschirm bleibt dafür an. Wird das Handy doch gesperrt, läuft die Zeit richtig weiter, geläutet wird aber erst beim Entsperren (dann nur einmal der Schluss-Ton). Wurde die App mitten im Lauf neu geöffnet, kommt der Ton erst, nachdem man einmal irgendwo auf den Bildschirm getippt hat. Am iPhone gibt es kein Vibrieren, und der Stumm-Schalter muss aus sein. Aus dem Lager wird nichts abgebucht.
+
+Geprüft: 14 neue Tests (Ablauf, gesperrtes Handy, Eingaben, Töne, Sammelmeldung, Einbindung, Bildschirm-Sperre neu holen, Ton nach Sperre wecken, Meldung „vorbei um“), alle App-Tests 618 grün; unabhängig geprüft (0 kritisch, 4 wichtige Punkte behoben); im Vorschau-Browser am PC: Längen 0,5 Minuten, Glocke dreimal nach 30 s, Gong nach 60 s, auch nach Seitenwechsel und Neuladen mitten im Lauf; Start während des Laufs startet nicht neu; „Stand fertig“ trägt zwei Zeilen ein, aufgelöste Völker fehlen; Handyansicht; Konsole ohne Fehler.
+Nicht geprüft: am echten Handy – Lautstärke draußen, Vibrieren, ob der Bildschirm wirklich anbleibt.
+
 ## Version 1.11.0 · 09.12.2026 · Ernte gegen Potenzial – je Volk, mit Stockwaage
 Geänderte Dateien: ertrag.js, stockwaage.js, app.js, style.css, sw.js. Stand vor der Änderung: Ordner sicherung-1.10.0 (in Imkerei-sicherungen).
 
