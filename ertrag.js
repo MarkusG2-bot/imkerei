@@ -497,7 +497,208 @@ function potNachladen(lauf, feld, wert) {
   if (feld === 'boden' && typeof zrBodenNeu === 'function') zrBodenNeu();   // Zeitraffer rechnet mit demselben Boden wie Zeile 1
   return true;
 }
-const ernteAm = (s, jahr) => db.ernten.filter(e => e.produkt === 'Honig' && e.datum?.startsWith(jahr) && (e.standortId || volk(e.volkId)?.standortId) === s.id).reduce((a, e) => a + (e.kg || 0), 0);
+// Ernte gegen Potenzial (Spec 2026-11-30, E1–E3): Wald/Feld, Standplatz am Erntetag, Völker im Jahr
+function istWaldhonig(e) { return !!e.wtPhase || /wald|melezitose|honigtau|tanne|fichte/i.test(e.sorte ?? ''); }
+function ernteKg(e) { return typeof e.kg === 'number' && Number.isFinite(e.kg) ? e.kg : 0; }   // „12“ als Text oder fehlend → 0
+// E2: Standplatz des Volks am Tag – „von“ der frühesten Umstellung nach dem Tag, sonst der heutige; Umstellung am Tag gilt schon
+function standAm(v, datum) {
+  if (!v) return undefined;
+  let erste = null;   // bei gleichem Datum gilt die frühere Array-Stelle (bei „hin und gleich weiter“ der erste Schritt)
+  for (const w of db.wanderungen ?? []) if (w.volkId === v.id && w.datum > datum && !(erste && erste.datum <= w.datum)) erste = w;
+  return (erste ? erste.von : v.standortId) || undefined;
+}
+// M-5: Standplatz an der Ernte nur, wenn es ihn noch gibt – sonst über das Volk bzw. ohne Ort
+function ernteStandplatz(e) { return (e.standortId && standort(e.standortId) ? e.standortId : null) || standAm(volk(e.volkId), e.datum) || null; }
+const honigImJahr = jahr => (db.ernten ?? []).filter(e => e.produkt === 'Honig' && e.datum?.startsWith(jahr));
+function honigAm(sid, jahr) {
+  const h = { feld: 0, wald: 0 };
+  for (const e of honigImJahr(jahr)) if (ernteStandplatz(e) === sid) h[istWaldhonig(e) ? 'wald' : 'feld'] += ernteKg(e);
+  return h;
+}
+function honigOhneOrt(jahr) { return honigImJahr(jahr).filter(e => ernteStandplatz(e) == null).reduce((a, e) => a + ernteKg(e), 0); }
+// Hülle für stockwaage.js (swErtragSenden): an den Server geht weiter aller Honig (Feld + Wald)
+function ernteAm(s, jahr) { const h = honigAm(s.id, jahr); return h.feld + h.wald; }
+const eigeneVoelker = s => s.id ? (db.voelker ?? []).filter(v => v.standortId === s.id && v.status !== 'aufgelöst').length : 0;
+// E3: eigene Zahl (✎) → Völker am 15. Juni mit Eintrag im Jahr → Völker mit Honigernte dort → Völker von heute
+function voelkerImJahr(s, jahr) {
+  const x = s.ernteVoelker?.[jahr];
+  if (typeof x === 'number' && Number.isFinite(x) && Math.round(x) >= 1) return { n: Math.round(x), quelle: 'eigen' };
+  const aktiv = new Set(['durchsichten', 'ernten', 'behandlungen', 'fuetterungen'].flatMap(l => (db[l] ?? []).filter(e => e.datum?.startsWith(jahr)).map(e => e.volkId)));
+  const stich = (db.voelker ?? []).filter(v => aktiv.has(v.id) && standAm(v, `${jahr}-06-15`) === s.id).length;
+  if (stich) return { n: stich, quelle: 'stichtag' };
+  const ernte = new Set(honigImJahr(jahr).filter(e => e.volkId && ernteStandplatz(e) === s.id).map(e => e.volkId)).size;
+  if (ernte) return { n: ernte, quelle: 'ernte' };
+  return { n: Math.max(eigeneVoelker(s), 1), quelle: 'heute' };
+}
+// E4–E8: je Jahr mit Honig am Standplatz eine Zeile (Zahlen und Gründe), dazu Erfahrung und letztes vergleichbares Jahr
+const honigJahre = () => [...new Set((db.ernten ?? []).filter(e => e.produkt === 'Honig').map(e => e.datum?.slice(0, 4)).filter(j => /^\d{4}$/.test(j ?? '')))].sort().reverse();
+// W1/W5: gemerkter Waagen-Wert des Jahres { kg, voelker, datum } – nur mit Waage am Standplatz und echter Zahl, sonst null
+function waageAm(s, jahr) {
+  const w = s.waageStand ? s.waageJahr?.[jahr] : null;
+  return w && typeof w.kg === 'number' && Number.isFinite(w.kg) ? { kg: w.kg, voelker: w.voelker, datum: w.datum } : null;
+}
+function ernteVergleich(s) {
+  const r = flugradius(), rand = entfRand(), tag = heute();
+  // W4: zu den Honig-Jahren kommen Jahre mit gemerktem Waagen-Wert über 0
+  const jahre = [...new Set([...honigJahre(), ...Object.keys(s.waageJahr ?? {}).filter(j => /^\d{4}$/.test(j) && waageAm(s, j)?.kg > 0)])].sort().reverse();
+  const zeilen = jahre.map(jahr => ({ jahr, ...honigAm(s.id, jahr), waage: waageAm(s, jahr) })).filter(z => z.feld + z.wald > 0 || z.waage?.kg > 0).map(({ jahr, feld, wald, waage }) => {
+    const vj = voelkerImJahr(s, jahr), jeVolk = feld / vj.n, p = s.potenzial?.[jahr], gruende = [];
+    let potMin = null, potMax = null, mitte = null;
+    // I-1: gemerkter Umkreis nur als eigene Angabe; Schätzung, fehlende Art, 0, Text, negativ → Umkreis von heute
+    const uGut = p && p.umkreisArt === 'eigen' && typeof p.umkreis === 'number' && Number.isFinite(p.umkreis) && p.umkreis >= 1;
+    if (p) {
+      const u = uGut ? p.umkreis : umkreisHeute(s, p.radius ?? r);
+      potMin = (p.min ?? 0) / u; potMax = (p.max ?? 0) / u; mitte = (potMin + potMax) / 2;
+    }
+    if (jahr < '2015') gruende.push('vor2015'); else if (!p) gruende.push('kein_pot');
+    if (p && p.radius != null && p.radius !== r) gruende.push('radius');
+    if (p && (p.entf ?? 1) !== rand) gruende.push('entf');
+    if (s.id && (db.wanderungen ?? []).some(w => (w.von === s.id || w.nach === s.id) && (w.datum?.slice(0, 10) ?? '') >= `${jahr}-03-01` && w.datum.slice(0, 10) <= `${jahr}-09-30`)) gruende.push('wanderung');
+    if (jahr === tag.slice(0, 4) && tag < `${jahr}-10-01`) gruende.push('laeuft');
+    if (p && mitte === 0) gruende.push('pot0');
+    if (feld === 0) gruende.push(wald === 0 ? 'nurWaage' : 'nurWald');
+    // Markus 9.12.2026: geratene Völkerzahl (Völker von heute) zählt nicht für Erfahrung und Baustein
+    if (vj.quelle === 'heute' && feld > 0) gruende.push('geraten');
+    const anteil = p && mitte !== 0 && feld !== 0 ? jeVolk / mitte : null;
+    // W2/W3: eigener Anteil der Waage am Potenzial je Volk – zählt nie für zaehlt und Erfahrung
+    const waageAnteil = waage && p && mitte !== 0 ? waage.kg / mitte : null;
+    return { jahr, feld, wald, voelker: vj.n, voelkerQuelle: vj.quelle, jeVolk, potMin, potMax, umkreisHeute: !!p && !uGut,
+      anteil, gruende, zaehlt: gruende.length === 0 && anteil != null, waage, waageAnteil };
+  });
+  const zaehlen = zeilen.filter(z => z.zaehlt);
+  const erfahrung = zaehlen.length ? { anteil: zaehlen.reduce((a, z) => a + z.anteil, 0) / zaehlen.length, jahre: zaehlen.length } : null;
+  const ohneOrt = honigJahre().map(jahr => ({ jahr, kg: honigOhneOrt(jahr) })).filter(o => o.kg > 0);
+  return { zeilen, ohneOrt, erfahrung, letzte: zaehlen[0] ?? null };
+}
+// Balken 0–100 % (E6); über 100 % (gerundet) voll mit „+“; art 'grau' = Balken der Waage
+const ueber100 = anteil => Math.round(anteil * 100) > 100;
+function balkenHtml(anteil, art) { return `<span class="balken${art === 'grau' ? ' grau' : ''}"><i style="width:${Math.min(100, Math.round(anteil * 100))}%"></i></span>${ueber100(anteil) ? '+' : ''}`; }
+// kg in der Tabelle mit genau einer Nachkommastelle („18,0 kg“)
+const kg1 = x => Number(x).toLocaleString('de-AT', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+// gezeigte Zeilen der Tabelle: die neuesten 8, mit „ältere Jahre zeigen“ alle
+const ernteGezeigt = (v, alle) => alle ? v.zeilen : v.zeilen.slice(0, 8);
+// Tabelle „Ernte gegen Potenzial – je Volk“ (Spec 3.3/3.4) aus ernteVergleich(s); alle = auch ältere Jahre als die neuesten 8
+let potAlle = null;   // Standplatz-ID, bei der „ältere Jahre zeigen“ angetippt wurde
+function ernteTabelleHtml(s, v, alle = false) {
+  const ohneOrt = v.ohneOrt.map(o => `<p class="leise klein-t">${o.jahr}: ${zahl(o.kg, 1)} kg Honig ohne Standplatz und ohne Volk – zählt nirgends (unter Ernte ✎ den Standplatz eintragen).</p>`).join('');
+  if (!v.zeilen.length) return '<p class="leise klein-t">Sobald Honigernten mit diesem Standplatz eingetragen sind, vergleicht die App sie mit dem Potenzial des jeweiligen Jahres (Jahr oben wählen und berechnen) und schätzt daraus deinen Ertrag.</p>' + ohneOrt;
+  const leise = t => `<div class="leise klein-t">${t}</div>`;
+  const hinweise = z => { const p = s.potenzial?.[z.jahr], g = new Set(z.gruende), h = [];
+    if (g.has('vor2015')) h.push(`für ${z.jahr} gibt es keine Felddaten der AMA`);
+    if (g.has('kein_pot')) h.push(`Potenzial ${z.jahr} noch nicht gerechnet – oben ${z.jahr} wählen`);
+    if (g.has('radius')) h.push(`mit ${zahl(p.radius)} km gerechnet – oben ${z.jahr} wählen, dann stimmt es`);
+    if (g.has('entf')) h.push(`${(p.entf ?? 1) === 1 ? 'ohne' : 'mit anderer'} Entfernung gerechnet – Jahr oben wählen, dann stimmt es`);
+    if (g.has('wanderung')) h.push('⚠ Völker im Jahr umgestellt – zählt nicht für die Erfahrung');
+    const nurWaage = z.gruende.includes('nurWaage');
+    if (z.voelkerQuelle === 'heute' && !nurWaage) h.push('Völkerzahl von heute geraten – zählt nicht für die Erfahrung; ✎ eintragen, dann zählt es');
+    if (z.umkreisHeute) h.push('Völker im Umkreis von heute');
+    if (z.wald > 0) h.push(`dazu ${zahl(z.wald, 1)} kg Waldhonig (zählt nicht mit)`);
+    if (z.anteil != null && ueber100(z.anteil)) h.push('mehr als gerechnet – Gärten, Linden, Straßenbäume sind nicht im Potenzial');
+    return h.map(leise).join(''); };
+  // Spalten als Liste: die Waage (W2) kommt nur mit Waage am Standplatz hinten dazu
+  const mitWaage = !!s.waageStand;
+  const kopf = ['Jahr', 'Potenzial je Volk', 'Ernte je Volk', 'Anteil', ...(mitWaage ? ['laut Waage je Volk'] : [])];
+  const zellen = z => [z.jahr,
+    (z.potMin == null ? '–' : `${zahl(z.potMin, 0)}–${zahl(z.potMax, 0)} kg`) + (z.gruende.includes('laeuft') ? leise('läuft noch') : ''),
+    z.gruende.includes('nurWaage') ? '–'
+      : `${z.gruende.includes('nurWald') ? '0' : kg1(z.jeVolk)} kg<div><button class="klein" onclick="ernteVoelkerAendern(${jsText(s.id)},${jsText(z.jahr)})">${z.voelker} ${z.voelker === 1 ? 'Volk' : 'Völker'} ✎</button></div>`,
+    z.anteil == null ? '–' : `${zahl(z.anteil * 100, 0)} %<div>${balkenHtml(z.anteil)}</div>`,
+    ...(mitWaage ? [!z.waage ? '–' : `${kg1(z.waage.kg)} kg` + (z.waageAnteil == null ? '' : `<div>${zahl(z.waageAnteil * 100, 0)} %</div><div>${balkenHtml(z.waageAnteil, 'grau')}</div>`)] : [])];
+  const zeigen = ernteGezeigt(v, alle);
+  // eigene Tabelle statt tabelle(): Hinweise je Jahr in einer Zeile über die ganze Breite (Handy: sonst eine schmale Spalte)
+  const zeile = z => { const h = hinweise(z), c = zellen(z);
+    return `<tr>${c.map(x => `<td>${x}</td>`).join('')}</tr>` + (h ? `<tr class="hinweis"><td colspan="${c.length}">${h}</td></tr>` : ''); };
+  return `<div class="tw"><table class="ernte-tab"><thead><tr>${kopf.map(k => `<th>${k}</th>`).join('')}</tr></thead><tbody>${zeigen.map(zeile).join('')}</tbody></table></div>`
+    + (mitWaage ? '<p class="leise klein-t">Die Waage misst die ganze Zunahme – auch Futter für Brut und Waldtracht. Sie liegt meist über der Ernte.</p>' : '')
+    + (zeigen.length < v.zeilen.length ? `<button class="klein" style="margin-top:6px" onclick="ernteAlleZeigen(${jsText(s.id)})">ältere Jahre zeigen</button>` : '') + ohneOrt;
+}
+function ernteAlleZeigen(sid) { potAlle = sid; potLetzt?.sid === sid ? potZeigen(false) : render(); }
+// E3 ✎: eigene Zahl der Erntevölker je Jahr; leer oder unter 1 → zurück zum Vorschlag der App
+function ernteVoelkerAendern(sid, jahr) {
+  const s = standort(sid); if (!s) return;
+  const n = voelkerImJahr({ ...s, ernteVoelker: undefined }, jahr).n;
+  formular('Völker, die ' + jahr + ' an ' + (s.name ?? '') + ' geerntet wurden', [{ k: 'n', label: `Völker (leer lassen = Vorschlag der App: ${n})`, typ: 'number', step: 1 }],   // kein min: 0 gilt wie leer und muss absendbar sein
+    { n: s.ernteVoelker?.[jahr] ?? '' }, w => {
+      const x = reZahl(w.n);
+      if (Number.isFinite(x) && Math.round(x) >= 1) (s.ernteVoelker ??= {})[jahr] = Math.round(x);
+      else if (s.ernteVoelker) { delete s.ernteVoelker[jahr]; if (!Object.keys(s.ernteVoelker).length) delete s.ernteVoelker; }
+      speichern();
+      potLetzt?.sid === sid ? potZeigen(false) : render();
+    });
+}
+// Baustein „Ernte gegen Potenzial“ auf der Übersicht (Spec 3.5 Ü1–Ü7, W6): rechnet nur aus db – kein Abruf, auch nicht die Waage
+function ernteBaustein() {
+  try {
+    const liste = (db.standorte ?? []).map(s => { const v = ernteVergleich(s), honig = v.zeilen.filter(z => z.feld + z.wald > 0);
+      return { s, v, neu: honig[0], jahr: v.letzte?.jahr ?? honig[0]?.jahr }; }).filter(x => x.neu)
+      // Ü3: erst alle mit Vergleich (nach letzte.jahr), dann die ohne (nach neuestem Ernte-Jahr); je neueste oben, dann Name
+      .sort((a, b) => !a.v.letzte - !b.v.letzte || b.jahr.localeCompare(a.jahr) ||String(a.s.name ?? '').localeCompare(String(b.s.name ?? ''), 'de'));
+    if (!liste.length) return '<h3>Ernte gegen Potenzial</h3><p class="leise">Noch nichts zu vergleichen: Trag Honigernten mit Standplatz ein und rechne unter Standplätze → 🍯 Potenzial das Jahr.</p>';
+    const leise = t => `<div class="leise klein-t">${t}</div>`;
+    const zeile = ({ s, v, neu }) => { const name = esc(s.name ?? ''), z = v.letzte, w = z?.waage;
+      let inhalt;
+      if (z) {
+        const stand = typeof w?.datum === 'string' && /^\d{4}-\d\d-\d\d/.test(w.datum) ? ` (Stand ${fmtD(w.datum.slice(5, 10))}.)` : '';
+        inhalt = `<b>${name} · ${z.jahr}</b><div>${kg1(z.jeVolk)} kg je Volk von ${zahl(z.potMin, 0)}–${zahl(z.potMax, 0)} kg  ${zahl(z.anteil * 100, 0)} %</div>`
+          + `<div>${balkenHtml(z.anteil)}${v.erfahrung?.jahre > 1 ? ` <span class="leise klein-t">Ø ${zahl(v.erfahrung.anteil * 100, 0)} % aus ${v.erfahrung.jahre} Jahren</span>` : ''}</div>`
+          + (w ? leise(`laut Waage ${kg1(w.kg)} kg je Volk${stand}`) : '');
+      } else {
+        // Ü6: Grund vom neuesten Jahr mit Ernte; läuft es noch, gilt das vor der Wanderung
+        const g = neu.gruende;
+        inhalt = g.includes('laeuft') ? `${name}: ${neu.jahr} läuft noch` : g.includes('wanderung') ? `${name}: ${neu.jahr} mit Wanderung – zählt nicht`
+          : g.includes('geraten') && !g.includes('kein_pot') && !g.includes('vor2015') ? `${name}: ${neu.jahr} Völkerzahl fehlt – unter Potenzial ✎ eintragen`
+          : `${name}: noch kein vergleichbares Jahr – Potenzial ${neu.jahr} rechnen`;
+      }
+      return `<div class="karte klick" style="margin-bottom:8px" onclick="potOeffnen(${jsText(s.id)})">${inhalt}</div>`; };
+    const rest = liste.length - 3;
+    return '<h3>Ernte gegen Potenzial</h3>' + liste.slice(0, 3).map(zeile).join('')
+      + (rest > 0 ? `<p class="leise klein-t" style="cursor:pointer;margin-top:0" onclick="gehe('standorte')">+ ${rest} ${rest === 1 ? 'weiterer Standplatz' : 'weitere Standplätze'}</p>` : '');
+  } catch (e) {   // M-8: wirft die Rechnung (z. B. Datum als Zahl), bleibt der Baustein leer statt der ganzen Übersicht
+    console.warn('Ernte gegen Potenzial:', e); return '';
+  }
+}
+// Ü4: Antippen → Standplätze, dort 🍯 Potenzial dieses Standplatzes (nur mit Koordinaten möglich)
+function potOeffnen(sid) {
+  gehe('standorte'); const s = standort(sid); if (!s || !hatKoord(s)) return;
+  // M-3: sagt der Baustein „Potenzial JJJJ rechnen“ (kein_pot, ab 2015), gleich dieses Jahr öffnen; sonst das neueste AMA-Jahr
+  let jahr;
+  try {
+    const v = ernteVergleich(s), neu = v.zeilen.find(z => z.feld + z.wald > 0), g = neu?.gruende ?? [];
+    if (!v.letzte && g.includes('kein_pot') && !g.includes('laeuft') && !g.includes('wanderung') && neu.jahr >= String(INVEKOS_AB)) jahr = neu.jahr;
+  } catch (e) { console.warn('Ernte gegen Potenzial:', e); }
+  // nach dem Zeichnen zur Tabelle rollen – fehlt sie (ohne Netz, keine Ernte) oder kam ein neuer Lauf, passiert nichts
+  const p = potenzial(sid, jahr), lauf = potLauf;
+  Promise.resolve(p).then(() => { if (lauf === potLauf && potLetzt?.sid === sid) $('#pot-ernte')?.scrollIntoView?.({ block: 'start' }); });
+}
+// W5: Waagen-Werte holen und am Standplatz merken – nur Jahre, die fehlen oder vor dem 1.10. des Jahres geholt wurden (dann
+// unvollständig). Abrufe nacheinander; ein neuer Lauf (anderer Standplatz oder anderes Jahr) beendet die alte Kette.
+// false (Server sagt: keine Tage) → Jahr in dieser Sitzung nicht mehr fragen (Server schonen). null (abgemeldet, Netz weg,
+// Fehler) → nichts merken, Rest abbrechen, beim nächsten Öffnen wieder fragen. Der gemerkte Wert bleibt immer, ohne Meldung.
+// Neu gezeichnet wird nur, wenn noch derselbe Lauf an diesem Standplatz offen ist.
+let waageLaeuft = null;   // sid:Lauf(:alle) – potZeigen stößt den Abruf je Lauf nur einmal an
+const waageOhne = new Set();   // waageStand:jahr, für die der Server keine Tage hat – nur im Speicher, nicht in db
+async function waageHolen(sid, jahre, lauf) {
+  if (typeof swJahresZunahme !== 'function') return;
+  const stand = standort(sid)?.waageStand; if (!stand) return;
+  let neu = false;
+  for (const jahr of [...new Set(jahre)]) {
+    if (lauf !== potLauf) break;
+    const s = standort(sid); if (s?.waageStand !== stand) break;
+    const alt = waageAm(s, jahr);   // kaputter gemerkter Wert (z. B. kg als Text) gilt als fehlend
+    if (alt && String(alt.datum ?? '') >= `${jahr}-10-01`) continue;
+    if (waageOhne.has(stand + ':' + jahr)) continue;
+    const w = await swJahresZunahme(s, jahr);
+    const st = standort(sid);   // nach dem Warten neu nachsehen (Standplatz gelöscht, Waage gewechselt oder Daten neu geladen)
+    if (st?.waageStand !== stand) break;
+    if (w === false) { waageOhne.add(stand + ':' + jahr); continue; }
+    if (!w || !Number.isFinite(w.kg)) break;   // null: ohne Netz oder Anmeldung nicht alle Jahre einzeln durchprobieren
+    (st.waageJahr ??= {})[jahr] = { kg: Math.round(w.kg * 10) / 10, voelker: w.voelker, datum: heute() };
+    neu = true;
+  }
+  if (!neu) return;
+  speichern();
+  if (lauf === potLauf && potLetzt?.sid === sid && $('#pot-karte')) potZeigen(false);
+}
 async function potenzial(sid, jahr) {
   // Standplatz- oder Jahr-Wechsel im Potenzial beendet den Zeitraffer; scheitert das neue Potenzial, kommt die alte Karte wieder
   const zrWar = typeof zrBeenden === 'function' && zrBeenden(false);
@@ -540,6 +741,8 @@ async function potenzial(sid, jahr) {
 }
 // Völkerdichte Österreich: rund 456.000 Völker (2021, BMLUK) auf 83.879 km² ≈ 5,4 Völker je km²; unter Anpassen änderbar
 const voelkerdichte = () => db.einstellungen.voelkerdichte ?? 5.4;
+// Alle Völker im Flugradius heute (deine eingeschlossen): eigene Angabe oder Schätzung aus der Völkerdichte
+function umkreisHeute(s, r) { return Math.max(eigeneVoelker(s), s.voelkerUmkreis ?? Math.round(voelkerdichte() * Math.PI * r * r), 1); }
 function umkreisSetzen(v) {
   const s = standort(potLetzt.sid), n = reZahl(v);
   if (n > 0) s.voelkerUmkreis = Math.round(n); else delete s.voelkerUmkreis;
@@ -571,9 +774,7 @@ function potRechnen(s, felder, wetter, r, sat = null) {
   // E13: flächengewichtetes Mittel der angewandten Wiesen- und Futterfaktoren
   const mitWf = zeilen.filter(z => z.wf != null), wfHa = mitWf.reduce((a, z) => a + z.ha, 0);
   const wiesenfaktor = wfHa > 0 ? Math.round(mitWf.reduce((a, z) => a + z.ha * z.wf, 0) / wfHa * 100) / 100 : null;
-  const voelker = s.id ? db.voelker.filter(v => v.standortId === s.id && v.status !== 'aufgelöst').length : 0;
-  // Alle Völker im Flugradius (deine eingeschlossen): eigene Angabe oder Schätzung aus der Völkerdichte
-  const schaetzung = Math.round(voelkerdichte() * Math.PI * r * r), umkreis = Math.max(voelker, s.voelkerUmkreis ?? schaetzung, 1);
+  const voelker = eigeneVoelker(s), schaetzung = Math.round(voelkerdichte() * Math.PI * r * r), umkreis = umkreisHeute(s, r);
   return { zeilen, rest, min, max, ohneMin, ohneMax, entf, f, voelker, schaetzung, umkreis, wiesenfaktor };
 }
 // Kachel unter dem Potenzial: gespeicherte Trachtkarte oder Knopf zum Laden (OpenStreetMap). Braucht trachtInfo aus zusatz.js (zur Laufzeit).
@@ -586,7 +787,7 @@ function potZeigen(neueKarte) {
   const { sid, jahr, r, felder, wetter, jahre, boden, wald, sat = null, wt = null } = potLetzt, s = standort(sid), info = $('#tracht-info');
   if (!s || !info) return;
   const { zeilen, rest, min, max, ohneMin, ohneMax, entf, f, voelker, schaetzung, umkreis, wiesenfaktor } = potRechnen(s, felder, wetter, r, sat), mitte = (min + max) / 2;
-  (s.potenzial ??= {})[jahr] = { min: Math.round(min), max: Math.round(max), faktor: +f.toFixed(2), spei: wetter?.art === 'spei' ? Math.round(wetter.spei90 * 10) / 10 : null, radius: r, datum: heute(), wiesenfaktor, entf }; speichern();   // entf: Randwert der Entfernung (fehlt bei alten Jahren = ohne Entfernung)
+  (s.potenzial ??= {})[jahr] = { min: Math.round(min), max: Math.round(max), faktor: +f.toFixed(2), spei: wetter?.art === 'spei' ? Math.round(wetter.spei90 * 10) / 10 : null, radius: r, datum: heute(), wiesenfaktor, entf, umkreis, umkreisArt: s.voelkerUmkreis ? 'eigen' : 'schaetzung' }; speichern();   // entf: Randwert der Entfernung (fehlt bei alten Jahren = ohne Entfernung); umkreis: Völker im Umkreis (E5), umkreisArt: eigene Angabe oder Schätzung (I-1)
   // Satellit: echtes Blühfenster der Gelb-Gruppen, Wiesenzeilen (Faktor oder vorläufig); ohne Anmeldung einmal der Hinweis
   // (satHinweis ist HTML aus festen Texten, bei fehlender Stufe Pro mit Schloss – deshalb hier ohne esc)
   const SAT_GELB = ['raps', 'sonnenblume', 'phacelia'], mitSat = typeof satAktiv === 'function';
@@ -603,11 +804,10 @@ function potZeigen(neueKarte) {
     ...(winter >= 0.05 ? [`<li>Wintergetreide: ${zahl(winter, 1)} ha ${vermutet}</li>`] : [])];
   const blueteText = z => { const b = fenster(z.g[0]); return b ? `${satFensterText(b)}<div class="leise klein-t">Satellit${b.vermutet ? ', vermutet' : ''}</div>`
     : z.g[5][0] === z.g[5][1] ? MONAT[z.g[5][0]] : `${MONAT[z.g[5][0]]}–${MONAT[z.g[5][1]]}`; };
-  // Abgleich mit den eigenen Ernten an diesem Standplatz
-  const vergleich = Object.entries(s.potenzial).map(([j, p]) => ({ j, p, kg: ernteAm(s, j) })).filter(x => x.kg > 0).sort((a, b) => b.j.localeCompare(a.j));
-  // Nur Jahre, die mit dem jetzigen Randwert der Entfernung gerechnet sind, zählen für die Erfahrung – alte und neue Zahlen nie mischen
-  const passt = x => (x.p.entf ?? 1) === entf, entfHinweis = x => passt(x) ? '' : `<div class="leise klein-t">${(x.p.entf ?? 1) === 1 ? 'ohne' : 'mit anderer'} Entfernung gerechnet – Jahr oben wählen, dann stimmt es</div>`;
-  const anteile = vergleich.map(x => x.kg / ((x.p.min + x.p.max) / 2)), gute = anteile.filter((_, i) => passt(vergleich[i])), erfahrung = gute.length ? gute.reduce((a, b) => a + b, 0) / gute.length : null;
+  // Ernte gegen Potenzial an diesem Standplatz (nach dem Speichern, damit das Jahr oben mitzählt); Erfahrung nur aus passenden Jahren (E8)
+  // M-8: wirft die Rechnung (z. B. Datum als Zahl), entfällt nur die Tabelle, der Rest der Karte bleibt
+  let v = null; try { v = ernteVergleich(s); } catch (e) { console.warn('Ernte gegen Potenzial:', e); }
+  const erf = v?.erfahrung;
   // Alle Felder auf der Karte (Farbe je Gruppe, dünner Rand): Antippen zeigt die Feld-Info unter der Karte, ab Zoom 15 Kulturname im Feld
   if (neueKarte && karte && window.L) feldEbene(s, felder.flaechen, r);
   const restHa = Object.values(rest).reduce((a, b) => a + b, 0), restTop = Object.entries(rest).sort((a, b) => b[1] - a[1]).slice(0, 6);
@@ -620,7 +820,7 @@ function potZeigen(neueKarte) {
       <div class="karte kachel"><b>${zahl(min / umkreis, 0)}–${zahl(max / umkreis, 0)} kg</b>je Volk, geteilt auf ${zahl(umkreis, 0)} Völker im Umkreis (davon ${voelker} deine)
         <label class="klein-t" style="display:flex;gap:6px;align-items:center;margin-top:6px">Völker im Umkreis <input type="number" min="1" step="1" value="${s.voelkerUmkreis ?? ''}" placeholder="${schaetzung}" onchange="umkreisSetzen(this.value)" style="width:80px"></label>
         <span class="leise klein-t">${s.voelkerUmkreis ? 'deine Angabe' : `Schätzung aus ${zahl(voelkerdichte())} Völkern je km² – trag die Zahl ein, wenn du sie z. B. von der Ortsgruppe kennst`}</span></div>
-      ${erfahrung != null ? `<div class="karte kachel"><b>${zahl(mitte * erfahrung / Math.max(1, voelker), 0)} kg</b>je Volk nach deiner Erfahrung (${zahl(erfahrung * 100, 0)} % des Potenzials)</div>` : ''}</div>
+      ${erf ? `<div class="karte kachel"><b>${zahl(mitte / umkreis * erf.anteil, 0)} kg</b>je Volk nach deiner Erfahrung (Ø ${zahl(erf.anteil * 100, 0)} % des Potenzials je Volk aus ${erf.jahre} ${erf.jahre === 1 ? 'Jahr' : 'Jahren'})</div>` : ''}</div>
     ${wetter?.art === 'spei' ? `<ul class="hinweise" style="margin-top:10px"><li class="${/sehr|extrem/.test(speiStufe(wetter.spei90)) ? 'rot' : speiStufe(wetter.spei90) === 'trocken' ? '' : 'gruen'}">${speiText(wetter)} <span class="leise klein-t">(30 Tage: ${wetter.spei30 == null ? '–' : vzZahl(wetter.spei30)} · 365 Tage: ${wetter.spei365 == null ? '–' : vzZahl(wetter.spei365)}, Stand ${fmtD(wetter.datum)})</span></li></ul>`
       : wetter ? `<ul class="hinweise" style="margin-top:10px"><li class="${wetter.anteil < 0.7 ? 'rot' : wetter.anteil < 0.9 ? '' : 'gruen'}">Niederschlag ${fmtD(wetter.von)} bis ${fmtD(wetter.bis)}: <b>${zahl(wetter.jetzt, 0)} mm</b> = <b>${zahl(wetter.anteil * 100, 0)} %</b> des Mittels der ${wetter.jahre} Jahre davor (${zahl(wetter.mittel, 0)} mm) → Nektarfaktor <b>${zahl(wetter.faktor, 2)}</b>${wetter.anteil < 0.7 ? ' – deutlich zu trocken' : wetter.anteil > 1.2 ? ' – nasser als üblich' : ''}.</li></ul>`
       : '<p class="leise klein-t">Weder Dürreindex noch Niederschlagsdaten erreichbar – ohne Trockenheitsfaktor gerechnet.</p>'}
@@ -633,10 +833,15 @@ function potZeigen(neueKarte) {
     ${felder.nektarFlaechen.length ? `<p class="leise klein-t">${boden === undefined ? 'Bodenkarte wird geladen …' : bodenText(boden)}</p>` : ''}
     ${eea ? `<p class="leise klein-t">${waldText(wald)}</p>` : ''}
     <p class="klein-t">Ohne nennenswerten Nektar: ${zahl(restHa, 0)} ha${restTop.length ? ` (${restTop.map(([n, ha]) => `${n.toLowerCase()} ${zahl(ha, 0)} ha`).join(', ')} …)` : ''}. Auf der Karte sind alle Felder eingezeichnet, Farben siehe Legende.</p>
-    ${swTracht(s, jahr)}${vergleich.length ? '<h4>Abgleich mit deinen Ernten an diesem Standplatz</h4>' + tabelle(['Jahr', 'Potenzial', 'Deine Ernte', 'Anteil'], vergleich.map((x, i) => [x.j, `${zahl(x.p.min, 0)}–${zahl(x.p.max, 0)} kg${entfHinweis(x)}`, zahl(x.kg, 1) + ' kg', zahl(anteile[i] * 100, 0) + ' %']))
-      : '<p class="leise klein-t">Sobald Honigernten mit diesem Standplatz eingetragen sind, vergleicht die App sie mit dem Potenzial des jeweiligen Jahres (Jahr oben wählen und berechnen) und schätzt daraus deinen Ertrag.</p>'}
+    ${swTracht(s, jahr)}${v?.zeilen.length ? '<h4 id="pot-ernte">Ernte gegen Potenzial – je Volk</h4>' : ''}${v ? ernteTabelleHtml(s, v, potAlle === sid) : ''}
     <p class="leise klein-t">So ist gerechnet: Fläche je Kultur × Honig-Richtwert je Hektar × Nektarfaktor aus der Trockenheit (Dürreindex SPEI, sonst Niederschlag), je Fläche angepasst an den Wasserspeicher des Bodens.${entf < 1 ? ` Weit entfernte Felder zählen weniger (bis 500 m voll, bei 3 km ${zahl(entf * 100, 0)} % – Faustregel für Flugenergie und Flugzeit, einstellbar unter ⚙ Anpassen).` : ''} Die Richtwerte sind Faustzahlen aus der Literatur und schwanken stark nach Sorte, Boden und Jahr – unter ⚙ Anpassen kannst du sie ändern. Das Potenzial ist die Menge, die die Flächen bestenfalls liefern; was die Völker selbst brauchen und was fremde Völker holen, ist nicht abgezogen. Wald (Honigtau), Gärten und Straßenbäume sind nicht enthalten${eea ? ' – der Waldanteil steht oben nur zur Einordnung, dazu die Trachtkarte' : ''}. INVEKOS Schläge ${jahr} (CC BY 4.0). ${QUELLEN}.${sat ? ' ' + satQuelle(sat) + '.' : ''}</p></div>`;
   if (typeof zrHinweis === 'function') zrHinweis();   // Satz über der Tabelle, wenn der Zeitraffer ein anderes Jahr zeigt
+  // W5: Waagen-Werte für die gezeigten Jahre und das laufende Jahr nachholen – je Lauf einmal (nicht beim eigenen Neuzeichnen)
+  const alle = potAlle === sid, merker = `${sid}:${potLauf}${alle ? ':alle' : ''}`;
+  if (s.waageStand && waageLaeuft !== merker) {
+    waageLaeuft = merker;
+    waageHolen(sid, [...(v ? ernteGezeigt(v, alle).map(z => z.jahr) : []), heute().slice(0, 4)], potLauf).catch(() => {});
+  }
 }
 
 // ---------- Richtwerte unter „Anpassen“ ----------

@@ -172,3 +172,14 @@ label.check { display: flex; gap: 8px; align-items: center; margin-top: 8px; fon
   #re-bereich td:nth-child(4) { grid-column: 3; }
 }
 .rot-t { color: var(--rot); }
+/* Ernte gegen Potenzial: kleiner Balken in der Tabellen-Zelle (span – die Block-Balken div.balken oben bleiben, wie sie sind) */
+span.balken { display: inline-block; width: 80px; height: 8px; background: #eee; border-radius: 4px; overflow: hidden; vertical-align: middle; }
+span.balken > i { display: block; height: 100%; background: var(--gruen); }
+/* Ernte gegen Potenzial: Balken der Stockwaage in Grau (Spec 3.6 W2) */
+span.balken.grau > i { background: var(--leise); }
+table.ernte-tab th, table.ernte-tab td { padding: 6px 5px; }
+table.ernte-tab th { white-space: normal; }
+table.ernte-tab tr:has(+ tr.hinweis) td { border-bottom: 0; padding-bottom: 2px; }
+table.ernte-tab tr.hinweis td { padding-top: 0; }
+table.ernte-tab button.klein { white-space: nowrap; padding: 3px 6px; font-size: 13px; }
+table.ernte-tab span.balken { width: 48px; }

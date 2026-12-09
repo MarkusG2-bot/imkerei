@@ -1,5 +1,5 @@
 // ---------- Daten ----------
-const VERSION = '1.10.0'; // wird beim Update gesetzt, muss zu CACHE in sw.js passen
+const VERSION = '1.11.0'; // wird beim Update gesetzt, muss zu CACHE in sw.js passen
 const KEY = 'imkerei-db-v1';
 const leer = () => ({ standorte: [], voelker: [], durchsichten: [], behandlungen: [], ernten: [], lager: [], bewegungen: [], aufgaben: [], wanderungen: [], varroa: [], vorschlaege: {}, einstellungen: {}, visBestaetigt: {}, buchungen: [], investitionen: [], beobachtungen: [], rechnungen: [], verkaeufe: [], abfuellungen: [], arbeitszeiten: [], sperrzonen: [], fuetterungen: [], fuetterRunden: [], waldbeobachtungen: [], winterFaellig: {} });
 let db = laden();
@@ -310,6 +310,7 @@ const START_TEILE = [
   { k: 'hinweise', label: 'Hinweise', html: () => { const h = alleHinweise();
     return `<h3>Hinweise</h3>${h.length ? `<ul class="hinweise">${h.map(([f, t]) => `<li class="${f}">${t}</li>`).join('')}</ul>` : '<ul class="hinweise"><li class="gruen">Alles in Ordnung – keine offenen Hinweise.</li></ul>'}`; } },
   { k: 'wetter', label: 'Wetter am Stand', html: () => `<h3>Wetter am Stand</h3><div id="start-wetter" class="leise">${db.standorte.some(hatKoord) ? 'Lade …' : 'Trage einen Standplatz mit Koordinaten ein, um Wetter und Vegetationsstand zu sehen.'}</div>` },
+  { k: 'ernte_pot', label: 'Ernte gegen Potenzial', html: () => ernteBaustein() },
 ];
 function zeigeStart() {
   // Aufeinanderfolgende Kacheln kommen in ein gemeinsames Raster

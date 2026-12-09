@@ -2,6 +2,23 @@
 
 Neueste Version oben. Die Version steht in der App oben neben „Imkerei“.
 
+## Version 1.11.0 · 09.12.2026 · Ernte gegen Potenzial – je Volk, mit Stockwaage
+Geänderte Dateien: ertrag.js, stockwaage.js, app.js, style.css, sw.js. Stand vor der Änderung: Ordner sicherung-1.10.0 (in Imkerei-sicherungen).
+
+| Wunsch | Umsetzung |
+|--------|-----------|
+| Sehen, wie viel vom gerechneten Potenzial ich wirklich ernte | Standplätze → 🍯 Potenzial: Der alte „Abgleich mit deinen Ernten“ ist ersetzt durch die Tabelle „Ernte gegen Potenzial – je Volk“: je Jahr Potenzial je Volk, Ernte je Volk, Anteil in % mit Balken. Gezählt wird die Honigernte am Standplatz, an dem das Volk am Erntetag stand (Wanderungen werden rückwärts gerechnet). Waldhonig zählt nicht mit, er steht als Hinweis dabei. Höchstens 8 Jahre, darunter „ältere Jahre zeigen“. |
+| Die Völkerzahl je Jahr selbst richtigstellen | In der Tabelle unter der Ernte: Knopf „5 Völker ✎“. Leer lassen = Vorschlag der App (Völker am 15.6. des Jahres am Standplatz). |
+| Hinweise, wenn ein Jahr nicht sauber vergleichbar ist | Unter jedem Jahr eine Hinweiszeile, z. B. „Völker im Jahr umgestellt – zählt nicht für die Erfahrung“, „mit 2 km gerechnet – oben 2023 wählen, dann stimmt es“, „Völkerzahl von heute geraten – zählt nicht für die Erfahrung; ✎ eintragen, dann zählt es“, „mehr als gerechnet – Gärten, Linden, Straßenbäume sind nicht im Potenzial“, „für 2014 gibt es keine Felddaten der AMA“. |
+| Erfahrung für die Schätzung | Kachel „… kg je Volk nach deiner Erfahrung (Ø … % des Potenzials je Volk aus … Jahren)“. Sie rechnet nur mit vergleichbaren Jahren (Jahre mit Hinweis wie „umgestellt“, „mit 2 km gerechnet“ oder geratener Völkerzahl zählen nicht) und nur mit der Ernte, nicht mit der Waage. |
+| Wenn eine Stockwaage da ist, soll sie mit hinein | Hat der Standplatz eine Stockwaage, kommt die Spalte „laut Waage je Volk“ dazu: Zunahme laut Waage im Jahr je Volk, mit grauem Balken. Darunter: „Die Waage misst die ganze Zunahme – auch Futter für Brut und Waldtracht. Sie liegt meist über der Ernte.“ Die Werte holt die App beim Öffnen vom Stockwaage-Server (mit Anmeldung) und merkt sie sich am Standplatz. Ohne Netz bleibt der gemerkte Wert. |
+| Auf einen Blick auf der Übersicht | Neuer Baustein „Ernte gegen Potenzial“ auf der Übersicht (unter ⚙ Anpassen ein- und ausschaltbar): bis zu 3 Standplätze mit dem letzten vergleichbaren Jahr, kg je Volk, Prozent, Balken, Ø aus mehreren Jahren und, wenn vorhanden, der gemerkte Waagen-Wert. Antippen öffnet das Potenzial dieses Standplatzes und rollt zur Tabelle. Der Baustein fragt beim Öffnen nichts ab. Fehlt die Völkerzahl eines Jahres, steht dort „Völkerzahl fehlt – unter Potenzial ✎ eintragen“. |
+| Honig ohne Standplatz soll nicht einfach verschwinden | Unter der Tabelle: „2025: 8 kg Honig ohne Standplatz und ohne Volk – zählt nirgends (unter Ernte ✎ den Standplatz eintragen).“ |
+
+Hinweise: Das Potenzial merkt sich jetzt je Jahr die Völker im Umkreis, wenn du die Zahl selbst eingetragen hast (für „Potenzial je Volk“). Jahre mit der geschätzten Zahl oder ohne Zahl rechnen mit der Zahl von heute und sagen das dazu („Völker im Umkreis von heute“). Beim Ernte-Senden an den Stockwaage-Server zählt jetzt der Standplatz am Erntetag (vorher der heutige Standplatz des Volkes); eine Menge, die keine Zahl ist, zählt 0. Bekannte Grenze: Wird eine Waage an einen anderen Standplatz gehängt, erscheinen ihre alten Jahre beim neuen Standplatz (die App kennt nur den Standplatz der Waage von heute); für die Erfahrung zählt die Waage nie.
+
+Geprüft: App-Tests 604 grün (56 neue für Ernte gegen Potenzial), Vorschau-Browser in Handybreite: Baustein, Tabelle mit Waage-Spalte, ✎ Völker ändern, ⚙ Baustein aus/ein. Nicht geprüft: am Handy, mit einer echten Waage am echten Server.
+
 ## Version 1.10.0 · 08.12.2026 · Waldanteil aus der BFW-Baumartenkarte
 Geänderte Dateien: waldtracht.js, ertrag.js, quellen.js, app.js, sw.js. Stand vor der Änderung: Ordner sicherung-1.9.1 (in Imkerei-sicherungen).
 

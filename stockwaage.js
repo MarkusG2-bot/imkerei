@@ -1463,6 +1463,20 @@ function swTracht(standort, jahr) {
   });
   return '<div id="sw-tracht"></div>';
 }
+// Ernte gegen Potenzial (ertrag.js, Spec 3.6 W1): Zunahme je Volk im Jahr (1.3.–30.9., nur positive Tage), gemittelt über die
+// Völker mit Tageswerten → { kg, voelker }. false = Server hat geantwortet, aber kein Volk hat Tage (oder keine Völker an der
+// Waage); null = nicht gefragt oder gescheitert (ohne Waage, ohne Anmeldung, Netz, 401, Server-Fehler). Abrufe nacheinander.
+async function swJahresZunahme(s, jahr) {
+  try {
+    if (!s?.waageStand || !swKonto().token) return null;
+    const voelker = (db.voelker ?? []).filter(v => v.waage?.stand === s.waageStand), summen = [];
+    for (const v of voelker) {
+      const tage = (await swAbruf(`/api/app/stand/${encodeURIComponent(s.waageStand)}/tageswerte?volk=${encodeURIComponent(v.waage.nr)}&von=${jahr}-03-01&bis=${jahr}-09-30`)).tage;
+      if (Array.isArray(tage) && tage.length) summen.push(tage.reduce((a, t) => a + Math.max(0, Number(t?.aenderung_kg) || 0), 0));
+    }
+    return summen.length ? { kg: summen.reduce((a, b) => a + b, 0) / summen.length, voelker: summen.length } : false;
+  } catch { return null; }
+}
 
 // Übersicht (app.js): frische Messwerte der Waage am Standplatz, sonst null – ohne Meldung
 async function swMesswerte(o) {
