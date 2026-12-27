@@ -1877,6 +1877,7 @@ function swBetriebSeite() {
   const b = swBetrieb;
   main().innerHTML = kopf('Betrieb', swZurueck()) + swFehlerZeile() + (b == null ? (swGeladen.betrieb && swFehler ? '' : '<p class="leise">Lade …</p>') : `
     <div class="raster">
+      ${swWaechterKarte(b.waechter, b.geladen)}
       <div class="karte"><h4>Neues Kundenkonto</h4>
         <label>Benutzername<input id="sw-kb" autocapitalize="none"></label><label>Name<input id="sw-kn"></label><label>E-Mail<input id="sw-ke" type="email"></label>
         <button class="haupt" style="margin-top:8px" onclick="swKundeNeu()">Anlegen</button>
@@ -1912,7 +1913,37 @@ function swBetriebSeite() {
 async function swBetriebLaden() {
   swBetrieb = { kunden: (await swAbruf('/api/app/betrieb/kunden')).kunden, karte: await swAbruf('/api/app/betrieb/karte'),
     angaben: (await swAbruf('/api/app/betrieb/angaben').catch(() => ({}))).angaben,
-    satellit: await swAbruf('/api/app/betrieb/satellit').catch(() => null) };
+    satellit: await swAbruf('/api/app/betrieb/satellit').catch(() => null),
+    waechter: await swAbruf('/api/app/betrieb/waechter').catch(() => null), geladen: Date.now() };   // alter Server ohne Wächter: 404 → keine Karte
+}
+// Plan 2026-12-27 Wächter (Spec 5): Der Server prüft sich selbst. Zeichen und Wörter wie auf der Betreiber-Seite; „seit“ und Knopf nur bei
+// Warnung. '' = der Server kennt den Wächter noch nicht. jetzt = Zeitpunkt des Ladens, sonst würde eine offen liegende Seite „prüft nicht mehr“ melden
+const SW_WAECHTER_ALT = 45 * 6e4;   // geprüft wird alle 15 min
+const SW_WAECHTER = { ok: ['●', 'in Ordnung', ''], warnung: ['▲', 'Warnung', 'rot-t'], hinweis: ['○', 'Hinweis', 'leise'], aus: ['–', 'aus', 'leise'], unbekannt: ['?', 'unbekannt', 'leise'] };
+function swWaechterZeile(p) {
+  const [zeichen, wort, klasse] = Object.hasOwn(SW_WAECHTER, p.zustand) ? SW_WAECHTER[p.zustand] : SW_WAECHTER.unbekannt;
+  const mehr = p.zustand !== 'warnung' ? '' : `<div class="klein-t leise">seit ${esc(swZeit(p.seit) || '–')}</div>
+    ${p.stumm ? `<button class="klein" onclick="swWaechterStumm(${jsText(p.name)},false)">wieder erinnern</button>`
+      : `<button class="klein" onclick="swWaechterStumm(${jsText(p.name)},true)">nicht mehr erinnern</button>`}`;
+  return [`<span class="${klasse}" role="img" title="${wort}" aria-label="${wort}">${zeichen}</span>`, esc(p.titel), esc(p.text) + mehr];
+}
+function swWaechterKarte(w, jetzt = Date.now()) {
+  if (!w || w.waechter !== 1 || !Array.isArray(w.pruefungen)) return '';
+  const pr = w.pruefungen, n = pr.filter(p => p.zustand === 'warnung').length, zeit = swZeit(w.geprueft) || '–';
+  // Rangfolge: Warnungen, prüft nicht mehr, wird noch geprüft, in Ordnung
+  const stand = n ? `<p class="rot-t">⚠ ${n} ${n === 1 ? 'Warnung' : 'Warnungen'}</p>`
+    : !(jetzt - w.geprueft < SW_WAECHTER_ALT) ? `<p class="rot-t">⚠ Wächter prüft nicht mehr – letzte Prüfung ${esc(zeit)}</p>`
+    : pr.some(p => !Object.hasOwn(SW_WAECHTER, p.zustand) || p.zustand === 'unbekannt') ? '<p class="leise">wird noch geprüft</p>'
+    : '<p>alles in Ordnung</p>';
+  return `<div class="karte" style="grid-column:1/-1"><h4>Wächter</h4>${!pr.length ? '<p class="klein-t leise">Die erste Prüfung läuft 2 Minuten nach dem Start.</p>'
+    : `<div class="klein-t leise">geprüft ${esc(zeit)}</div>${stand}${tabelle(['', 'Prüfung', 'Ergebnis'], pr.map(swWaechterZeile))}`}</div>`;
+}
+function swWaechterStumm(name, wert) {
+  return swNeuLaden(async () => {
+    try { await swAbruf('/api/app/betrieb/waechter', { method: 'POST', body: JSON.stringify({ pruefung: name, stumm: wert }) }); }
+    catch (e) { if (e.status !== 409) throw e; }   // 409: Die Warnung ist schon zu Ende – kein Fehler, die neu geladene Karte zeigt es
+    await swBetriebLaden();
+  });
 }
 // Satellit (Betreiber): Verbrauch, Stufe, Standplätze ohne Koordinaten, Sentinel-1, Geschichte neu
 const SW_SAT_STUFE = { frei: 'frei – alles wird geholt', sparen: 'sparen – nur noch die laufende Saison, keine Geschichte und kein Sentinel-1',

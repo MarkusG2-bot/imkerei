@@ -658,18 +658,153 @@ function ernteBaustein() {
   }
 }
 // Ü4: Antippen → Standplätze, dort 🍯 Potenzial dieses Standplatzes (nur mit Koordinaten möglich)
-function potOeffnen(sid) {
+// ziel 'bluete' (Was blüht gerade, B7): immer das neueste AMA-Jahr, rollt zur Potenzial-Karte
+function potOeffnen(sid, ziel = 'ernte') {
   gehe('standorte'); const s = standort(sid); if (!s || !hatKoord(s)) return;
   // M-3: sagt der Baustein „Potenzial JJJJ rechnen“ (kein_pot, ab 2015), gleich dieses Jahr öffnen; sonst das neueste AMA-Jahr
   let jahr;
-  try {
+  if (ziel !== 'bluete') try {
     const v = ernteVergleich(s), neu = v.zeilen.find(z => z.feld + z.wald > 0), g = neu?.gruende ?? [];
     if (!v.letzte && g.includes('kein_pot') && !g.includes('laeuft') && !g.includes('wanderung') && neu.jahr >= String(INVEKOS_AB)) jahr = neu.jahr;
   } catch (e) { console.warn('Ernte gegen Potenzial:', e); }
   // nach dem Zeichnen zur Tabelle rollen – fehlt sie (ohne Netz, keine Ernte) oder kam ein neuer Lauf, passiert nichts
   const p = potenzial(sid, jahr), lauf = potLauf;
-  Promise.resolve(p).then(() => { if (lauf === potLauf && potLetzt?.sid === sid) $('#pot-ernte')?.scrollIntoView?.({ block: 'start' }); });
+  Promise.resolve(p).then(() => { if (lauf === potLauf && potLetzt?.sid === sid) $(ziel === 'bluete' ? '#pot-karte' : '#pot-ernte')?.scrollIntoView?.({ block: 'start' }); });
 }
+// ---------- „Was blüht gerade“ (Übersicht, Spec 2026-11-30) ----------
+// Liest nur db und localStorage: kein Abruf, kein Speichern (B8). Gefüllt wird es beim Rechnen des Potenzials (potZeigen).
+// Je Gruppe mit Tracht Fläche und Mitte des Honigs der Saison, wie in der Potenzial-Tabelle (auf 0,01 gerundet, damit die Summe stimmt)
+function potGruppen(zeilen) {
+  const r2 = x => Math.round(x * 100) / 100;
+  return Object.fromEntries(zeilen.map(z => [z.g[0], { ha: r2(z.ha), kg: r2((z.min + z.max) / 2 * z.fb) }]));
+}
+// B2: laufendes Jahr, wenn es gruppen hat (auch leere), sonst das neueste Jahr mit gruppen; seither um mehr als 500 m verschoben → zählt nicht
+function wbJahr(s) {
+  const gut = p => p?.gruppen && typeof p.gruppen === 'object' && !Array.isArray(p.gruppen)
+    && !(p.lat != null && p.lon != null && typeof satAbstandM === 'function' && satAbstandM(p.lat, p.lon, s.lat, s.lon) > SAT_VERSCHOBEN_M);
+  const pot = s.potenzial ?? {}, jahre = Object.keys(pot).filter(j => /^\d{4}$/.test(j) && gut(pot[j])).sort().reverse(), jetzt = heute().slice(0, 4);
+  const jahr = jahre.includes(jetzt) ? jetzt : jahre[0];
+  return jahr ? { jahr, p: pot[jahr] } : null;
+}
+// B3 Quelle 1: gemerkter Stand des Satelliten, nur mit Konto, Stufe Pro und Freigabe
+function wbSat(s, jahr) { return typeof satLetzt === 'function' && satAktiv() && !satStufeFehlt() ? satLetzt(s.id, jahr) : null; }
+// Eigene Antwort „kein Raps“ – kein Messwert, gilt deshalb auch ohne Stufe; nach Abmelden oder Widerruf ist sie gelöscht (satVergessen)
+function wbAbgelehnt(s, jahr) { const a = typeof satLetzt === 'function' ? satLetzt(s.id, jahr)?.abgelehnt : null; return Array.isArray(a) ? a : []; }
+// Übliche Blühdauer in Tagen (Plan 2026-12-27, Frage 1 B): Fenster aus TRACHTEN mit dem Wetter in Wien 2016–2025, mindestens 14
+const WB_TAGE = { obst: 14, robinie: 14, kastanie: 17, raps: 21, sonnenblume: 27, beeren: 33, phacelia: 45, buchweizen: 45 };
+// Gruppen mit Blühfenster nach Wärmesumme → Name in TRACHTEN (fachlogik.js)
+const WB_TRACHT = { robinie: 'Robinie (Akazie)', raps: 'Raps', obst: 'Apfel / Obstblüte', kastanie: 'Edelkastanie', beeren: 'Himbeere / Brombeere',
+  sonnenblume: 'Sonnenblume', phacelia: 'Phacelia / Buchweizen', buchweizen: 'Phacelia / Buchweizen' };
+const WB_WX_V = 4;   // Fassung des Wetter-Speichers, wie in wetter() in app.js
+const wbZahlOk = x => typeof x === 'number' && Number.isFinite(x);
+const wbTageDazwischen = (von, bis) => Math.round((Date.parse(bis) - Date.parse(von)) / 864e5);
+// Blühfenster des Satelliten für die Gruppe { b, beginn, ende|null } oder null (dann gelten Wärmesumme oder Tabelle)
+function wbSatFenster(sat, key, tag) {
+  const b = ZR_GELB.includes(key) && Array.isArray(sat?.bluete) ? sat.bluete.find(b => b?.gruppe === key && b.hoehepunkt) : null;
+  const gut = d => typeof d === 'string' && d.slice(0, 5) === tag.slice(0, 5) && zrMmtt(d.slice(5));
+  if (!b || !gut(b.beginn) || !gut(b.hoehepunkt)) return null;
+  if (b.ende) return gut(b.ende) && b.ende >= b.beginn ? { b, beginn: b.beginn, ende: b.ende } : null;
+  // Frage 2: ohne Ende nur, solange die letzte Aufnahme keine 10 Tage alt ist (luecke_tage ist vom Tag des Abrufs)
+  const letzter = sat.stand?.letzter_tag;
+  return typeof letzter === 'string' && wbTageDazwischen(letzter, tag) < SAT_LUECKE ? { b, beginn: b.beginn, ende: null } : null;
+}
+// Gemerktes Wetter, höchstens 7 Tage alt und vom selben Ort: { gts (heute), prognose (ab morgen) } oder null. Ist es einige Tage alt,
+// zählt die gemerkte Vorhersage bis heute weiter
+function wbWetter(s) {
+  let c = null;
+  try { c = JSON.parse(localStorage.getItem('imkerei-wx-' + s.id)); } catch { return null; }
+  if (c?.v !== WB_WX_V || c.lat !== s.lat || c.lon !== s.lon || !wbZahlOk(c.t) || Math.abs(Date.now() - c.t) > 7 * 864e5 || !wbZahlOk(c.d?.gts)) return null;
+  const tag = heute(), p = (Array.isArray(c.d.prognose) ? c.d.prognose : []).filter(x => typeof x?.datum === 'string' && wbZahlOk(x.gts));
+  return { gts: p.filter(x => x.datum <= tag).at(-1)?.gts ?? c.d.gts, prognose: p.filter(x => x.datum > tag) };
+}
+// Tag, an dem die Wärmesumme ziel erreicht wird: laut Vorhersage, danach mit ihrem mittleren Zuwachs je Tag weiter; sonst null
+function wbGtsDatum(wx, ziel) {
+  const p = wx.prognose.find(x => x.gts >= ziel), letzter = wx.prognose.at(-1);
+  if (p || !letzter) return p?.datum ?? null;
+  const jeTag = (letzter.gts - wx.gts) / wbTageDazwischen(heute(), letzter.datum);
+  return jeTag > 0.5 ? plusTage(letzter.datum, Math.ceil((ziel - letzter.gts) / jeTag - 1e-9)) : null;
+}
+// Quelle 2: Blühfenster nach Wärmesumme, angepasst mit den eigenen Beobachtungen (wie trachtTabelle); die von heuer setzt den Beginn
+function wbWaerme(s, key, k) {
+  const name = WB_TRACHT[key], [, von, bis] = TRACHTEN.find(t => t[0] === name), liste = (db.beobachtungen ?? []).filter(b => b.standortId === s.id), f = standortFaktor(liste);
+  const heuer = liste.find(b => b.pflanze === name && b.datum?.startsWith(k.tag.slice(0, 4))), beobachtet = !!heuer && heuer.datum <= k.tag;
+  const start = (heuer?.gts > 0 ? heuer.gts : null) ?? f.je[name] ?? von * f.k, ende = start + (bis - von) * f.k, da = beobachtet || k.wx.gts >= start;
+  return { blueht: da && k.wx.gts <= ende, beobachtet, ab: da ? null : wbGtsDatum(k.wx, start) };
+}
+// B3: Blüht die Gruppe (Zeile aus NEKTAR) am Tag? Die erste passende Quelle entscheidet allein. k = { tag, sat, wx }
+function wbGruppe(s, zeile, k) {
+  const key = zeile[0], tag = k.tag, monat = +tag.slice(5, 7), saison = monat > 2 && monat < 11, bm = zrBluetemonate(zeile), i = zrIndex(tag.slice(5));
+  const aus = { blueht: false, tage: 0, quelle: 'tabelle', vermutet: false, beobachtet: false, gts: null, ab: null };
+  if (!bm) return aus;
+  const f = wbSatFenster(k.sat, key, tag);
+  if (f) {
+    const lang = f.ende ? wbTageDazwischen(f.beginn, f.ende) : bm.bis - zrIndex(f.beginn.slice(5)) + 1;   // Ende ausschließlich wie im Zeitraffer
+    const bis = f.ende ? tag < f.ende || tag === f.beginn : i <= bm.bis;
+    return { ...aus, quelle: 'satellit', blueht: saison && tag >= f.beginn && bis, tage: (!f.ende && WB_TAGE[key]) || Math.max(14, lang),
+      vermutet: !!f.b.vermutet && !f.b.bestaetigt, ab: f.beginn > tag ? f.beginn : null };
+  }
+  if (k.wx && WB_TRACHT[key]) {
+    const w = wbWaerme(s, key, k);
+    return { ...aus, ...w, quelle: 'waerme', blueht: saison && w.blueht, tage: WB_TAGE[key] || bm.T, gts: k.wx.gts };
+  }
+  return { ...aus, blueht: saison && i >= bm.von && i <= bm.bis, tage: bm.T };
+}
+// Was blüht heute an diesem Standplatz: { jahr, radius, zeilen (nach Honig je Tag), bald } oder null ohne gerechnetes Potenzial
+function wbStand(s) {
+  const j = wbJahr(s); if (!j) return null;
+  const tag = heute(), jahr = tag.slice(0, 4), k = { tag, sat: wbSat(s, jahr), wx: wbWetter(s) }, weg = j.jahr === jahr ? [] : wbAbgelehnt(s, jahr);   // Frage 3
+  const zeilen = [], bald = [], bis = plusTage(tag, 14);
+  for (const [key, x] of Object.entries(j.p.gruppen)) {
+    const z = NEKTAR.find(g => g[0] === key);
+    if (!z || !wbZahlOk(x?.ha) || !wbZahlOk(x.kg) || x.kg <= 0 || weg.includes(key)) continue;
+    const g = wbGruppe(s, z, k);
+    if (g.blueht) zeilen.push({ key, name: z[1], ha: x.ha, kgTag: x.kg / g.tage, quelle: g.quelle, vermutet: g.vermutet, beobachtet: g.beobachtet, gts: g.gts });
+    else if (g.ab > tag && g.ab <= bis && +g.ab.slice(5, 7) > 2 && +g.ab.slice(5, 7) < 11) bald.push({ key, name: z[1], datum: g.ab });   // B6
+  }
+  zeilen.sort((a, b) => b.kgTag - a.kgTag); bald.sort((a, b) => a.datum.localeCompare(b.datum));
+  return { jahr: j.jahr, radius: j.p.radius ?? null, zeilen, bald };
+}
+// ab 10 kg ohne Nachkommastelle, darunter wie im Zeitraffer („etwa 1,2 kg“, „unter 0,1 kg“)
+function wbKgText(kg) { return kg >= 10 ? `etwa ${zahl(kg, 0)} kg` : zrKgText(kg); }
+function wbQuelle(z) {
+  return z.quelle === 'satellit' ? `<span class="ampel-punkt ampel-g"></span> gemessen (Satellit${z.vermutet ? ', vermutet' : ''})`
+    : z.quelle === 'waerme' ? (z.beobachtet ? 'Beginn von dir beobachtet' : `angenommen (Wärmesumme ${zahl(z.gts, 0)})`)
+    : `angenommen (Tabelle${ZR_MAHD.includes(z.key) ? ', ohne Schnitte – genauer im Zeitraffer' : ''})`;
+}
+// Grauer Satz, warum der Satellit fehlt (Spec 3.4): ohne Konto oder Stufe, sonst ohne Freigabe; '' wenn nichts zu sagen ist
+function wbSatSatz() {
+  if (typeof satStand !== 'function') return '';
+  if (!swKonto().token || satStufeFehlt()) return 'Raps, Sonnenblume und Phacelia misst der Satellit mit Konto und Stufe Pro (👤 Konto &amp; Stufe).';
+  const st = satStand();
+  return st.frei !== false ? '' : st.veraltet ? SAT_NEUE_FASSUNG + '.'
+    : 'Raps, Sonnenblume und Phacelia misst der Satellit erst mit der Freigabe „Satellit“ (Stockwaage → Daten teilen).';
+}
+// Inhalt des Bausteins (ohne Überschrift); wirft nie – bei einem Fehler bleibt nur dieser Baustein leer
+function wbInhalt() {
+  try {
+    const plaetze = (db.standorte ?? []).filter(s => hatKoord(s) && eigeneVoelker(s) > 0), rest = plaetze.length - 3;
+    if (!plaetze.length) return '<p class="leise">Trag einen Standplatz mit Koordinaten und Völkern ein – dann steht hier, was im Flugradius blüht.</p>';
+    const leise = t => `<div class="leise klein-t">${t}</div>`;
+    let gerechnet = false;
+    const karten = plaetze.slice(0, 3).map(s => { const st = wbStand(s), name = esc(s.name ?? '');
+      let inhalt = `${name}: einmal das Potenzial rechnen (Standplätze → 🍯 Potenzial), dann steht hier, was blüht.`;
+      if (st) {
+        gerechnet = true;
+        const anders = st.radius != null && st.radius !== flugradius() ? `mit ${zahl(st.radius)} km gerechnet` : '', alt = st.jahr !== heute().slice(0, 4) ? `Felder und Wetter von ${st.jahr}` : '';
+        const mehr = st.zeilen.length - 4;
+        inhalt = (st.zeilen.length ? `<div><b>${name} · ${anders || zahl(flugradius()) + ' km'}</b></div>${alt && leise(alt)}`
+            : `<div>${name}: im Flugradius blüht gerade nichts, was Honig bringt.</div>${anders || alt ? leise([anders, alt].filter(Boolean).join(' · ')) : ''}`)
+          + st.zeilen.slice(0, 4).map((z, i) => `<div style="margin-top:4px">${esc(z.name)} · ${z.ha < 0.05 ? 'unter 0,1' : zahl(z.ha, z.ha < 1 ? 1 : 0)} ha · ${wbKgText(z.kgTag)}${i ? '' : ' Honig'} je Tag</div>${leise(wbQuelle(z))}`).join('')
+          + (mehr > 0 ? leise(`+ ${mehr} weitere`) : '')
+          + (st.bald.length ? `<div class="klein-t" style="margin-top:4px">Bald: ${st.bald.map(b => `${esc(b.name)} ab etwa ${zrDatum(b.datum.slice(5))}`).join(', ')}</div>` : '');
+      }
+      return `<div class="karte klick" style="margin-bottom:8px" onclick="potOeffnen(${jsText(s.id)},'bluete')">${inhalt}</div>`; });
+    const satz = gerechnet ? wbSatSatz() : '';
+    return karten.join('') + (rest > 0 ? `<p class="leise klein-t" style="cursor:pointer;margin-top:0" onclick="gehe('standorte')">+ ${rest} ${rest === 1 ? 'weiterer Standplatz' : 'weitere Standplätze'}</p>` : '')
+      + (gerechnet ? '<p class="leise klein-t" style="margin-top:0">kg = alle Völker im Flugradius zusammen</p>' : '') + (satz ? `<p class="leise klein-t">${satz}</p>` : '');
+  } catch (e) { console.warn('Was blüht gerade:', e); return ''; }
+}
+function wbBaustein() { return `<h3>Was blüht gerade</h3><div id="start-bluete">${wbInhalt()}</div>`; }
 // W5: Waagen-Werte holen und am Standplatz merken – nur Jahre, die fehlen oder vor dem 1.10. des Jahres geholt wurden (dann
 // unvollständig). Abrufe nacheinander; ein neuer Lauf (anderer Standplatz oder anderes Jahr) beendet die alte Kette.
 // false (Server sagt: keine Tage) → Jahr in dieser Sitzung nicht mehr fragen (Server schonen). null (abgemeldet, Netz weg,
@@ -704,6 +839,7 @@ async function potenzial(sid, jahr) {
   const zrWar = typeof zrBeenden === 'function' && zrBeenden(false);
   const lauf = ++potLauf, s = standort(sid), info = $('#tracht-info'), r = flugradius();
   if (!s || !hatKoord(s)) return;
+  const { lat, lon } = s, ort = { ...s };   // Ort der Felder (Was blüht gerade): bleibt, auch wenn der Marker inzwischen gezogen wird
   const tk = $('#tracht-karte'); if (tk) tk.innerHTML = trachtKachel(s);
   const meldung = t => { const el = lauf === potLauf && $('#pot-info'); if (el) el.textContent = t; };
   info.innerHTML = '<div class="karte" style="margin-bottom:12px"><h4>Trachtpotenzial ' + esc(s.name) + '</h4><div class="leise" id="pot-info">Suche die neuesten Felddaten …</div></div>';
@@ -714,11 +850,11 @@ async function potenzial(sid, jahr) {
   if (!jahr) return info.innerHTML = '<p class="leer">Die Felddaten der AMA sind gerade nicht erreichbar (keine Internetverbindung?).</p>';
   let felder, wetter;
   try {
-    [felder, wetter] = await Promise.all([felderHolen(s, jahr, r, meldung), trockenheitHolen(s, +jahr).catch(() => null)]);
+    [felder, wetter] = await Promise.all([felderHolen(ort, jahr, r, meldung), trockenheitHolen(s, +jahr).catch(() => null)]);
   } catch (e) { if (lauf !== potLauf) return; if (zrWar) felderNeuZeichnen(); return info.innerHTML = `<p class="leer">Felder konnten nicht geladen werden (${esc(e.message)}). Bei großem Flugradius dauert es länger – später nochmal versuchen.</p>`; }
   if (lauf !== potLauf) return;
   meldung('Lade Landschaftselemente …');
-  const lse = await lseHolen(s, jahr, r, felder.nektarFlaechen);
+  const lse = await lseHolen(ort, jahr, r, felder.nektarFlaechen);
   if (lauf !== potLauf) return;
   if (lse.length) { felder.kulturen[LSE_NAME] = lse.reduce((a, n) => a + n.ha, 0); felder.nektarFlaechen.push(...lse); felder.flaechen.push(...lse); }   // Hecken in beide Listen (dieselben Objekte)
   // Satellit: zuerst der letzte Stand aus dem Zwischenspeicher (gleich welchen Alters), dann frisch vom Server
@@ -726,7 +862,7 @@ async function potenzial(sid, jahr) {
   // Waldtracht (waldtracht.js) genauso: letzter Stand sofort, dann frisch (1 h Zwischenspeicher)
   const mitWt = satDa && typeof wtHolen === 'function';
   feldAus.clear();   // neu geladen: alle Gruppen wieder sichtbar
-  potLetzt = { sid, jahr, r, felder, wetter, jahre, sat: satDa ? satLetzt(sid, jahr) : null, wt: mitWt ? wtLetzt(sid, jahr) : null };
+  potLetzt = { sid, jahr, r, lat, lon, felder, wetter, jahre, sat: satDa ? satLetzt(sid, jahr) : null, wt: mitWt ? wtLetzt(sid, jahr) : null };
   potZeigen(true);
   // Stand der Freigabe unbekannt: erst fragen; ist sie aus, gleich neu zeichnen (Hinweis statt Kachel)
   const frei = satDa ? satPruefen() : null;
@@ -787,7 +923,8 @@ function potZeigen(neueKarte) {
   const { sid, jahr, r, felder, wetter, jahre, boden, wald, sat = null, wt = null } = potLetzt, s = standort(sid), info = $('#tracht-info');
   if (!s || !info) return;
   const { zeilen, rest, min, max, ohneMin, ohneMax, entf, f, voelker, schaetzung, umkreis, wiesenfaktor } = potRechnen(s, felder, wetter, r, sat), mitte = (min + max) / 2;
-  (s.potenzial ??= {})[jahr] = { min: Math.round(min), max: Math.round(max), faktor: +f.toFixed(2), spei: wetter?.art === 'spei' ? Math.round(wetter.spei90 * 10) / 10 : null, radius: r, datum: heute(), wiesenfaktor, entf, umkreis, umkreisArt: s.voelkerUmkreis ? 'eigen' : 'schaetzung' }; speichern();   // entf: Randwert der Entfernung (fehlt bei alten Jahren = ohne Entfernung); umkreis: Völker im Umkreis (E5), umkreisArt: eigene Angabe oder Schätzung (I-1)
+  (s.potenzial ??= {})[jahr] = { min: Math.round(min), max: Math.round(max), faktor: +f.toFixed(2), spei: wetter?.art === 'spei' ? Math.round(wetter.spei90 * 10) / 10 : null, radius: r, datum: heute(), wiesenfaktor, entf, umkreis, umkreisArt: s.voelkerUmkreis ? 'eigen' : 'schaetzung',
+    gruppen: potGruppen(zeilen), lat: potLetzt.lat ?? s.lat, lon: potLetzt.lon ?? s.lon }; speichern();   // entf: Randwert der Entfernung (fehlt bei alten Jahren = ohne Entfernung); umkreis: Völker im Umkreis (E5), umkreisArt: eigene Angabe oder Schätzung (I-1)
   // Satellit: echtes Blühfenster der Gelb-Gruppen, Wiesenzeilen (Faktor oder vorläufig); ohne Anmeldung einmal der Hinweis
   // (satHinweis ist HTML aus festen Texten, bei fehlender Stufe Pro mit Schloss – deshalb hier ohne esc)
   const SAT_GELB = ['raps', 'sonnenblume', 'phacelia'], mitSat = typeof satAktiv === 'function';

@@ -29,6 +29,7 @@ const NACHBLUETE = {
 const ZR = { von: '03-01', bis: '09-30', tage: 214, gemaeht_tage: 7, gelb_min_tage: 14, stufen: [0.3, 2], ha_toleranz: 0.01,
   annahme_nach_t1: 7, spei_sperre: -1.5, spei_luecke: 7, tempo: [1, 3, 7, 14], tempo_standard: 7, takt_ms: 250, antworten_max: 2,
   fuellung: 0.75, rand: 2,
+  einlauf_tage: 7,                                     // Spec 2026-11-30 N3: bestätigte Nachblüte läuft in höchstens 7 Schritten ein
   auslauf_tage: 14, auslauf_fuellung: [0.6, 0.45] };   // Spec 2026-11-26: Blüte läuft in den letzten 14 Tagen aus; Füllung Stufe 2 und 3
 
 // Weide (Spec 7.7.1): AMA-Codes Hutweide, Dauerweide, Almweidefläche oder passender Name – nur innerhalb der Wiesen-Gruppen
@@ -222,6 +223,28 @@ function zrNbAuslauf(beginn, ende, selbst) {
   const L = selbst && ende >= beginn ? zrAuslaufLaenge(ende - beginn + 1) : 0;
   return L >= 1 ? { ab: ende - L + 1, L } : null;
 }
+// Dürre-Sperre der Nachblüte: s aus zrSpeiAm – nur ein echter Tageswert sperrt, Ausblick-Werte der Reihe nie
+function zrGesperrt(s) {
+  return !!s && !s.ausblick && s.wert <= ZR.spei_sperre;
+}
+// Einlaufen eines Nachblüte-Fensters beginn…ende (Spec 2026-11-30 N3, N8): nur mit gemessenem Aufwuchs (mitA),
+// E = min(7, ⌊Länge ÷ 3⌋) Schritte; tage = Tag-Index der ersten E nicht gesperrten Tage (in der Dürre ruht die Zählung),
+// weniger als E, wenn das Fenster vorher endet. → { E, tage } oder null
+function zrNbEinlauf(beginn, ende, mitA, spei) {
+  const E = mitA && ende >= beginn ? Math.min(ZR.einlauf_tage, Math.floor((ende - beginn + 1) / 3)) : 0;
+  if (E < 1) return null;
+  const tage = [];
+  for (let i = beginn; i <= ende && tage.length < E; i++) if (!zrGesperrt(zrSpeiAm(spei, zrTagVon(i)))) tage.push(i);
+  return { E, tage };
+}
+// Faktor und Helligkeits-Stufe eines Nachblüte-Tags i aus Ein- und Auslaufen (Spec 2026-11-30 N4, N5, N7): Schritt k = Stelle in
+// einlauf.tage (ab 1), Faktor k ÷ (E + 1), Stufen wie beim Auslaufen. al = Ergebnis von zrAuslauf (oder null). Der kleinere Faktor
+// gilt, bei Gleichstand das Auslaufen. → { a, extra: { einlauf } oder { auslauf } } (nie beide), voller Tag → null
+function zrNbStufe(einlauf, al, i) {
+  const k = einlauf ? einlauf.tage.indexOf(i) + 1 : 0, n = k ? einlauf.E + 1 : 1, a = k / n;
+  if (k && !(al && al.a <= a)) return { a, extra: { einlauf: 3 * k > 2 * n ? 1 : 3 * k > n ? 2 : 3 } };
+  return al ? { a: al.a, extra: { auslauf: al.s } } : null;
+}
 
 // Einmal je Fläche festlegen, wie sie im Zeitraffer rechnet. n = Fläche der App, e = zugeordneter Server-Eintrag (oder null),
 // k = Rechen-Kontext aus zrK. Art: 'unbekannt' | 'tabelle' | 'ohneMessung' | 'mahd' | 'gelb'.
@@ -291,7 +314,8 @@ function zrPlan(n, eRoh, k) {
       const mindest = s.i + nb.ab, A = s.aufwuchs ? zrIndex(s.aufwuchs) : null;
       const beginn = A != null ? Math.max(mindest, A) : Math.max(mindest, t[1] + ZR.annahme_nach_t1);
       const ende = Math.min(nb.max != null ? beginn + nb.max - 1 : Infinity, endeNb, grenze);
-      s.nachbluete = { mindest, beginn, ende, mitA: A != null, auslauf: zrNbAuslauf(beginn, ende, ende < grenze || grenze === endeJahr) };
+      s.nachbluete = { mindest, beginn, ende, mitA: A != null, auslauf: zrNbAuslauf(beginn, ende, ende < grenze || grenze === endeJahr),
+        einlauf: zrNbEinlauf(beginn, ende, A != null, k?.spei ?? null) };
     });
   }
   // Weide-Durchgänge (Teil B, Spec Rückmeldung 4.1/4.4): nur Mahd mit Messung, Server-Weide-Rechnung gelaufen, Klasse weide/mahd
@@ -317,7 +341,8 @@ function zrPlan(n, eRoh, k) {
     const mindest = erster.T + nbW.ab;
     const beginn = erster.A != null ? Math.max(mindest, erster.A) : Math.max(mindest, t[1] + ZR.annahme_nach_t1);
     const ende = Math.min(nbW.max != null ? beginn + nbW.max - 1 : Infinity, zrIndex(nbW.ende), grenze);
-    return { mindest, beginn, ende, mitA: erster.A != null, auslauf: zrNbAuslauf(beginn, ende, ende < grenze || grenze === endeJahr) };
+    return { mindest, beginn, ende, mitA: erster.A != null, auslauf: zrNbAuslauf(beginn, ende, ende < grenze || grenze === endeJahr),
+      einlauf: zrNbEinlauf(beginn, ende, erster.A != null, k?.spei ?? null) };
   };
   return {
     n, e, art, key, vRaps, G, tracht, wf, fenster, schnitte, ausblickAb,
@@ -391,9 +416,10 @@ function zrSpeiNoetig(je) {
   return false;
 }
 
-// Zustand einer Fläche an einem Tag (MM-TT) → { z, kg (kg/ha und Tag, ohne Entfernung), gemessen, ausblick, annahme?, spei?, grund?, auslauf? }
+// Zustand einer Fläche an einem Tag (MM-TT) → { z, kg (kg/ha und Tag, ohne Entfernung), gemessen, ausblick, annahme?, spei?, grund?, auslauf?, einlauf? }
 // annahme: true = Nachblüte ohne gemessenen Aufwuchs (angenommen); spei = Dürre-Wert des Tages aus zrSpeiAm (nur an Nachblüte-Tagen)
 // auslauf: Helligkeits-Stufe 1–3 an Auslauf-Tagen (Wert schon gekürzt) – erste Blüte und Ende der Nachblüte (Spec Nachblüte N4, N5);
+// einlauf: ebenso Stufe 1–3 an den ersten Tagen einer bestätigten Nachblüte (Spec 2026-11-30 N4, N5), nie zusammen mit auslauf oder annahme;
 // z 'vorbei' = Blüte vorbei, noch kein Schnitt (Spec 2026-11-26)
 // Bei vermutetem Raps zusätzlich key: 'raps' (Farbe in zrStil aus der Zeile raps)
 function zrTag(p, tag) {
@@ -428,10 +454,15 @@ function zrTag(p, tag) {
     const zusatz = { kg, wz: o ? 'offen' : M.z !== 'umbruch' && dM && (dM.z === 1 || dM.z === 3) ? 'bestaetigt' : '', phase: o ? (i <= o.T ? 'vor' : 'ab') : '',
       mNb: M.z === 'nachbluete' };
     if (o) Object.assign(zusatz, { z: kg > 0 ? 'weide_halb' : 'weide_offen', gemessen: false });
-    // Weiches Ende der Nachblüte (Korrekturrunde W1): kürzt ein offener Durchgang die Nachblüte nur in M (hart), während sie in O
-    // ausläuft, übernimmt der Tag vor dem Wirkbereich die Stufe aus O – damit Füllung und „…, Nachblüte läuft aus“ zum sinkenden Wert passen
-    else if (M.z === 'nachbluete' && !M.auslauf && O.z === 'nachbluete' && O.auslauf) zusatz.auslauf = O.auslauf;
-    return Object.assign({}, M, zusatz);
+    const erg = Object.assign({}, M, zusatz);
+    if (!o && M.z === 'nachbluete' && !M.auslauf && O.z === 'nachbluete') {
+      // Weiches Ende der Nachblüte (Korrekturrunde W1): kürzt ein offener Durchgang die Nachblüte nur in M (hart), während sie in O
+      // ausläuft, übernimmt der Tag vor dem Wirkbereich die Stufe aus O – damit Füllung und „…, Nachblüte läuft aus“ zum sinkenden Wert passen
+      if (O.auslauf) { erg.auslauf = O.auslauf; delete erg.einlauf; }
+      // Weicher Beginn (Spec 2026-11-30 N9; Plan, Frage 2): verschieden lange Einläufe in M und O → immer die hellere Stufe
+      else if (M.einlauf || O.einlauf) erg.einlauf = Math.max(M.einlauf ?? 0, O.einlauf ?? 0);
+    }
+    return erg;
   }
   // 4. Gelb
   const f = p.fenster;
@@ -479,12 +510,12 @@ function zrTagMahd(p, V, i, tag) {
       const extra = Object.assign({ nachWeide: true }, nfW.mitA ? null : { annahme: true }, spei ? { spei } : null);
       const rand = best && nfW.mitA && inT;
       // Dürre sperrt nur mit echtem Tageswert; Trockenheit sonst nur über bodenFaktor (nie zusätzlich × f)
-      if (spei && !spei.ausblick && spei.wert <= ZR.spei_sperre) return aus('trocken', 0, rand, extra);
+      if (zrGesperrt(spei)) return aus('trocken', 0, rand, extra);
       const fTag = spei ? speiFaktor(spei.wert) : p.f;
-      // weiches Ende (Spec Nachblüte N4): Faktor al.a und Stufe al.s wie bei der ersten Blüte; Dürre-Sperre geht vor (oben)
-      const al = zrAuslauf({ auslauf: nfW.auslauf, bis: nfW.ende }, i);
-      return aus('nachbluete', NACHBLUETE.weide.menge * p.mitte * bodenFaktor(fTag, p.n?.boden ?? 'mittel') / p.T * (al ? al.a : 1), rand,
-        al ? Object.assign(extra, { auslauf: al.s }) : extra);
+      // weicher Beginn und weiches Ende (Spec 2026-11-30 N4, Spec Nachblüte N4); Dürre-Sperre geht vor (oben)
+      const x = zrNbStufe(nfW.einlauf, zrAuslauf({ auslauf: nfW.auslauf, bis: nfW.ende }, i), i);
+      return aus('nachbluete', NACHBLUETE.weide.menge * p.mitte * bodenFaktor(fTag, p.n?.boden ?? 'mittel') / p.T * (x ? x.a : 1), rand,
+        Object.assign(extra, x?.extra));
     }
     return aus('abgeweidet', 0, best && inT);
   }
@@ -514,13 +545,14 @@ function zrTagMahd(p, V, i, tag) {
     const extra = Object.assign({}, nf.mitA ? null : { annahme: true }, spei ? { spei } : null);
     const rand = nf.mitA && inT;
     // Dürre sperrt nur mit echtem Tageswert; im Ausblick der Reihe nur gemindert
-    if (spei && !spei.ausblick && spei.wert <= ZR.spei_sperre) return aus('trocken', 0, rand, extra);
+    if (zrGesperrt(spei)) return aus('trocken', 0, rand, extra);
     // f = speiFaktor des Tages statt Jahresfaktor – bodenFaktor enthält f schon, nie zusätzlich × f
     const fTag = spei ? speiFaktor(spei.wert) : p.f;
-    // weiches Ende (Spec Nachblüte N4): Faktor al.a und Stufe al.s wie bei der ersten Blüte; Dürre-Sperre geht vor (oben)
-    const al = zrAuslauf({ auslauf: nfAuslauf, bis: nf.ende }, i);
-    return aus('nachbluete', p.nb.menge * p.mitte * bodenFaktor(fTag, p.n?.boden ?? 'mittel') / p.T * (al ? al.a : 1), rand,
-      al ? Object.assign(extra, { auslauf: al.s }) : extra);
+    // weicher Beginn und weiches Ende (Spec 2026-11-30 N4, Spec Nachblüte N4); Dürre-Sperre geht vor (oben).
+    // Kürzt ein Durchgang das Fenster, fällt nur das Auslaufen weg – das Einlaufen gilt trotzdem
+    const x = zrNbStufe(nf.einlauf, zrAuslauf({ auslauf: nfAuslauf, bis: nf.ende }, i), i);
+    return aus('nachbluete', p.nb.menge * p.mitte * bodenFaktor(fTag, p.n?.boden ?? 'mittel') / p.T * (x ? x.a : 1), rand,
+      Object.assign(extra, x?.extra));
   }
   // gemessener Zeitraum, Mindestzeit um, aber kein Aufwuchs gemeldet → „kein Aufwuchs nachgewiesen“ (grau, gemessen)
   if (nf && !nf.mitA && i >= nf.mindest && p.t && i <= p.t[1]) return aus('nichts', 0, inT, { grund: 'keinAufwuchs' });
@@ -557,8 +589,9 @@ function zrStil(st, n, art) {
   const fillColor = art === 'was'
     ? (bluehtWas ? feldFarbe(st?.key ?? n?.key) : weg ? F.graubraun : F.grau)
     : (weg ? F.graubraun : kg <= 0 ? F.grau : kg < ZR.stufen[0] ? F.hellgelb : kg < ZR.stufen[1] ? F.orange : F.kraeftig);
-  // Auslauf-Tage werden in Stufen heller (Spec 2026-11-26 R5): Stufe 1 = ZR.fuellung, 2 und 3 aus ZR.auslauf_fuellung
-  const fillOpacity = st?.auslauf === 2 ? ZR.auslauf_fuellung[0] : st?.auslauf === 3 ? ZR.auslauf_fuellung[1] : ZR.fuellung;
+  // Auslauf- und Einlauf-Tage in Stufen heller (Spec 2026-11-26 R5, Spec 2026-11-30 N5): Stufe 1 = ZR.fuellung, 2 und 3 aus ZR.auslauf_fuellung
+  const hell = st?.auslauf ?? st?.einlauf;
+  const fillOpacity = hell === 2 ? ZR.auslauf_fuellung[0] : hell === 3 ? ZR.auslauf_fuellung[1] : ZR.fuellung;
   const stil = { weight: ZR.rand, color: '#333', opacity: 1, fillColor, fillOpacity, dashArray: st?.gemessen ? null : '6 4', lineCap: 'round' };
   if (z === 'gemaeht') Object.assign(stil, { fillColor: F.braun, dashArray: '1 6', weight: 4, lineCap: 'round' });
   else if (z === 'vorbei') Object.assign(stil, { fillColor: F.vorbei, dashArray: '6 4' });   // Rand immer gestrichelt (Entscheidung 11)
@@ -642,7 +675,7 @@ function zrTagText(n, p, tag) {
       const w = p.klasse !== 'mahd';
       if (st.phase === 'vor') return `${w ? 'wird vermutlich abgeweidet' : 'Grün nimmt ab'} (Versuch) – ${kg()} Honig je Tag, halb gezählt`;
       if (st.mNb) return `${w ? 'Nachblüte nach dem Abweiden' : 'Nachblüte danach'} (Versuch) – ${kg()} Honig je Tag, halb gezählt`
-        + (st.auslauf ? ', Nachblüte läuft aus' : '');   // Spec Nachblüte N6, N7
+        + (st.auslauf ? ', Nachblüte läuft aus' : st.einlauf ? ', Nachblüte beginnt' : '');   // Spec Nachblüte N6, N7; Spec 2026-11-30 N6
       return `${w ? 'vermutlich abgeweidet' : 'Grün weg'} (Versuch) – halb gezählt: ${kg()} Honig je Tag`;
     }
     case 'weide_offen': {
@@ -678,7 +711,7 @@ function zrTagText(n, p, tag) {
       const index = w ? (w.ausblick ? null : `Dürre-Index 30 Tage: ${stufe(w)}`) : 'ohne Dürre-Index';
       // Nachblüte nach einem Weide-Durchgang: nur das erste Wort ändert sich; Menge aus der Zeile NACHBLUETE.weide
       const wort = st.nachWeide ? (p.klasse !== 'mahd' ? 'Nachblüte nach dem Abweiden' : 'Nachblüte danach') : 'Nachblüte';
-      const ausl = st.auslauf ? ', Nachblüte läuft aus' : '';   // Spec Nachblüte N6
+      const ausl = st.auslauf ? ', Nachblüte läuft aus' : st.einlauf ? ', Nachblüte beginnt' : '';   // Spec Nachblüte N6; Spec 2026-11-30 N6
       if (st.annahme) return `${wort} angenommen (nach Wochen, nicht gemessen) – ${kg()} Honig je Tag${minder || ` (${index})`}${ausl}`;
       const m = Number(st.nachWeide ? NACHBLUETE.weide.menge : p.nb?.menge);
       const menge = m === 1 ? null : m === 0.5 ? 'halbe Menge' : Number.isFinite(m) ? `${zahl(m * 100, 0)} % der Menge` : null;
@@ -1449,7 +1482,7 @@ function zrZeichnen(alle = false) {
     if (!p || !lage) continue;
     const st = zrTag(p, tag), kg = Number(st.kg) || 0;
     const stufe = kg <= 0 ? 0 : kg < ZR.stufen[0] ? 1 : kg < ZR.stufen[1] ? 2 : 3;
-    const schluessel = [st.z, stufe, st.auslauf ?? 0, st.gemessen ? 1 : 0, zr.art, st.key ?? p.key, gew?.n === n ? 1 : 0, st.wz ?? ''].join('|');
+    const schluessel = [st.z, stufe, st.auslauf ?? st.einlauf ?? 0, st.gemessen ? 1 : 0, zr.art, st.key ?? p.key, gew?.n === n ? 1 : 0, st.wz ?? ''].join('|');
     if (!alle && zr.stile.get(n) === schluessel) continue;
     zr.stile.set(n, schluessel);
     const stil = zrStil(st, n, zr.art);

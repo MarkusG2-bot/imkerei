@@ -2,6 +2,29 @@
 
 Neueste Version oben. Die Version steht in der App oben neben „Imkerei“.
 
+## Version 1.13.0 · 27.12.2026 · Was blüht gerade, weicher Beginn der Nachblüte, Wächter
+Geänderte Dateien: app.js, ertrag.js, zeitraffer.js, stockwaage.js, sw.js. Stand vor der Änderung: Ordner sicherung-1.12.0 (in Imkerei-sicherungen).
+
+| Wunsch | Umsetzung |
+|--------|-----------|
+| Auf der Übersicht sehen, was gerade im Flugradius blüht, wie viele Hektar es sind und wie viel Honig es bringt | Übersicht → „Was blüht gerade“: je Standplatz mit Völkern (höchstens 3) die bis zu 4 stärksten Trachten mit Hektar und Honig je Tag, z. B. „Raps / Rübsen · 42 ha · etwa 126 kg Honig je Tag“. Die Kilo gelten für alle Völker im Flugradius zusammen. Antippen öffnet das 🍯 Potenzial des Standplatzes. |
+| Wissen, ob es gemessen oder nur gerechnet ist | Unter jeder Tracht steht die Quelle: „gemessen (Satellit)“ mit grünem Punkt, „angenommen (Wärmesumme …)“, „Beginn von dir beobachtet“ oder „angenommen (Tabelle)“. |
+| Sehen, was als Nächstes kommt | Zeile „Bald: Robinie ab etwa 28. Mai“ für die nächsten 14 Tage. |
+| Handy-Daten sparen | Der Baustein holt nichts aus dem Internet, er liest nur, was die App schon gemerkt hat. Holt „Wetter am Stand“ frisches Wetter, zeichnet er sich einmal neu. |
+| Ein- und ausblenden, verschieben | ⚙ Anpassen → Übersicht → „Was blüht gerade“ (anfangs sichtbar). |
+| Nachblüte springt am Anfang nicht mehr auf voll | ▶ Zeitraffer: Hat der Satellit den neuen Aufwuchs gesehen („wieder grün ab …“), beginnt die Nachblüte mit wenig Honig je Tag und steigt über 7 Tage auf den vollen Wert (bei kurzer Nachblüte entsprechend schneller). Die Fläche ist zuerst sehr hell und wird in Stufen kräftiger; beim Antippen steht „…, Nachblüte beginnt“. Das gilt nach dem Schnitt und nach dem Abweiden. |
+| Am Handy sehen, ob am Stockwaage-Server alles läuft | Stockwaage → Betrieb (nur Betreiber): Die erste Karte heißt „Wächter“. Sie zeigt Nachtlauf, Sicherung, Platte, Kontingent, Neustarts, Funk und Bilderordner, jede Zeile mit Zeichen und Text. Oben steht das Wichtigste: zuerst Warnungen, dann „Wächter prüft nicht mehr“ (letzte Prüfung vor 45 Minuten oder länger), dann „wird noch geprüft“, sonst „alles in Ordnung“. |
+| Eine bekannte Warnung soll nicht jeden Tag wieder kommen | Bei jeder Warnung gibt es den Knopf „nicht mehr erinnern“, danach „wieder erinnern“. |
+
+Hinweise zu „Was blüht gerade“: Nach dem Update einmal je Standplatz 🍯 Potenzial öffnen, erst dann ist der Baustein gefüllt; ebenso, wenn ein Standplatz um mehr als 500 m verschoben wurde. Der Tageswert ist der Honig der Saison geteilt durch die Dauer der Blüte (z. B. Raps 21 Tage). Gilt nur die Tabelle, wird durch die Tage der Blütemonate geteilt – deshalb kann die Zahl springen, wenn kein frisches Wetter gemerkt ist. Schnitte und Nachblüte zeigt nur der Zeitraffer. Die Satellitenwerte holt der Baustein nicht selbst: Nach 10 Tagen ohne neue Aufnahme steht „angenommen“ statt „gemessen“. Wer „kein Raps“ geantwortet hat, sieht Raps nicht, solange die gemerkten Felder aus einem anderen Jahr stammen.
+
+Hinweise zur Nachblüte: Der weiche Beginn gilt nur für Flächen mit „wieder grün ab …“; ohne gemessenen Aufwuchs bleibt es wie bisher (sofort voll, gestrichelt, „angenommen“). Dürre hält den Anstieg an, danach geht es dort weiter. Bestätigte Nachblüten zählen im Zeitraffer etwa 3,5 Tageswerte weniger, das 🍯 Potenzial bleibt gleich. Klee, Luzerne und Esparsette wechseln in „Nektar-Menge“ in diesen Tagen auch die Farbe.
+
+Hinweise zum Wächter: Die Karte sieht nur der Betreiber, und nur, wenn der Server den Wächter hat.
+
+Geprüft: 52 neue Tests, alle App-Tests 670 grün; unabhängig geprüft (keine kritischen Funde); „Was blüht gerade“ und Nachblüte im Vorschau-Browser in Handybreite mit erfundenen Daten angesehen, die Wächter-Karte als Bild.
+Nicht geprüft: am echten Handy, mit echter Blüte und echten Satellitenwerten, Wächter-Karte am echten Server.
+
 ## Version 1.12.0 · 09.12.2026 · Behandlungs-Wecker mit Sammelmeldung
 Geänderte Dateien: wecker.js (neu), app.js, index.html, sw.js. Stand vor der Änderung: Ordner sicherung-1.11.0 (in Imkerei-sicherungen).
 
